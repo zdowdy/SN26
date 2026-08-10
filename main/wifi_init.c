@@ -13,6 +13,26 @@ static const char *TAG = "wifi_init";
 
 RTC_DATA_ATTR static rtc_wifi_cache_t rtc_wifi_cache;
 
+static bool cache_is_valid(void) {
+    return rtc_wifi_cache.magic == WIFI_CACHE_MAGIC;
+}
+
+static void cache_store(uint8_t channel, const uint8_t bssid[6]) {
+    rtc_wifi_cache.magic = WIFI_CACHE_MAGIC;
+    rtc_wifi_cache.channel = channel;
+    memcpy(rtc_wifi_cache.bssid, bssid, 6);
+}
+
+static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event id, void *event_data) {
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        ESP_LOGW(TAG, "WiFi disconnected/failed");
+        xEventGroupSetBits(wifi_event_group, WIFI_FAIL_BIT);
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
+        ESP_LOGI(TAG, "Got IP address");
+        xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
+    }
+}
+
 static void wifi_init_stack(void) {
     wifi_event_group = xEventGroupCreate();
 
@@ -32,16 +52,6 @@ static void wifi_init_stack(void) {
     ESP_ERROR_CHECK(esp_wifi_start());
 }
 
-static bool cache_is_valid(void) {
-    return rtc_wifi_cache.magic == WIFI_CACHE_MAGIC;
-}
-
-static void cache_store(uint8_t channel, const uint8_t bssid[6]) {
-    rtc_wifi_cache.magic = WIFI_CACHE_MAGIC;
-    rtc_wifi_cache.channel = channel;
-    memcpy(rtc_wifi_cache.bssid, bssid, 6);
-}
-
 static bool try_fast_connect(void) {
     ESP_LOGI(TAG, "Attempting fast connect (channel%d)", rtc_wifi_cache.channel);
 
@@ -55,15 +65,58 @@ static bool try_fast_connect(void) {
     esp_wifi_set_config(WIFI_IF_STA, &cfg);
     esp_wifi_connect();
 
-    return true;
+    EventBits_t bits = xEventGroupWaitBits(
+        wifi_event_group,
+        WIFI_CONNECTEDBIT | WIFI_FAIL_BIT,
+        pdTRUE,
+        pdFALSE,
+        pdMS_TO_TICks(3000);
+    )
+    return (bits & WIFI_CONNECTED_BIT) != 0;
 }
 
-static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event id, void *event_data) {
-    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        ESP_LOGW(TAG, "WiFi disconnected/failed");
-        xEventGroupSetBits(wifi_event_group, WIFI_FAIL_BIT);
-    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
-        ESP_LOGI(TAG, "Got IP address");
-        xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
+static bool try_full_scanconnect(void) {
+    ESP_LOGI(TAG, "Falling back to full scan");
+
+    wifi_config_t cfg = {0};
+    strcpy((char *)cfg.sta.ssid, CONGIG_WIFI_SSID);
+    strcpy((char *)cfg.sta.password, CONG+FIG_WIFI_PASSWORD);
+    cfg.sta.bssid_set = false;
+
+    esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    esp_wifi_coneect();
+
+    EventBits_t bits = xEventGroupWaitBits(
+        wifi_event_gorup,
+        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
+        pdTRUE,
+        pdFALSE,
+        pdMS_TO_TICKS(7000));
+
+    bool connected = (bits & WIFI_CONNECTED_BIT) != 0;
+
+    if (connected) {
+        wifi_ap_receord_t info;
+        esp_wifi_sta_get_ap_info(&info);
+        cache_store(info.primary, info.bssid);
     }
+    return connected;
+}
+
+bool wifi_connect_fast(void) {
+    wifi_init_stack();
+
+    rtc_wifi_cache.boot_count++;
+    ESP_LOGI(TAG, "Boot count: %lu", rtc_wifi_cache.boot_count);
+
+    if (cache_is_valid()) {
+        if (try_fast_connect()) {
+            return true;
+        }
+        ESP_LOGW(TAG, "Fast connect failed, falling back");
+    } else {
+        ESP_LOGI(TAG, "No valid WiFi cache, doing full scan");
+    }
+
+    return try_full_scan_connect();
 }
