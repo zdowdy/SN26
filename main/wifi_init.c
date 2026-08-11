@@ -23,7 +23,7 @@ static void cache_store(uint8_t channel, const uint8_t bssid[6]) {
     memcpy(rtc_wifi_cache.bssid, bssid, 6);
 }
 
-static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event id, void *event_data) {
+static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         ESP_LOGW(TAG, "WiFi disconnected/failed");
         xEventGroupSetBits(wifi_event_group, WIFI_FAIL_BIT);
@@ -65,29 +65,29 @@ static bool try_fast_connect(void) {
     esp_wifi_set_config(WIFI_IF_STA, &cfg);
     esp_wifi_connect();
 
-    EventBits_t bits = xEventGroupWaitBits(
+    EventBits_t bits = xEventGroupWaitBits (
         wifi_event_group,
-        WIFI_CONNECTEDBIT | WIFI_FAIL_BIT,
+        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
         pdTRUE,
         pdFALSE,
-        pdMS_TO_TICks(3000);
-    )
+        pdMS_TO_TICKS(3000));
+    
     return (bits & WIFI_CONNECTED_BIT) != 0;
 }
 
-static bool try_full_scanconnect(void) {
+static bool try_full_scan_connect(void) {
     ESP_LOGI(TAG, "Falling back to full scan");
 
     wifi_config_t cfg = {0};
-    strcpy((char *)cfg.sta.ssid, CONGIG_WIFI_SSID);
-    strcpy((char *)cfg.sta.password, CONG+FIG_WIFI_PASSWORD);
+    strcpy((char *)cfg.sta.ssid, CONFIG_WIFI_SSID);
+    strcpy((char *)cfg.sta.password, CONFIG_WIFI_PASSWORD);
     cfg.sta.bssid_set = false;
 
     esp_wifi_set_config(WIFI_IF_STA, &cfg);
-    esp_wifi_coneect();
+    esp_wifi_connect();
 
     EventBits_t bits = xEventGroupWaitBits(
-        wifi_event_gorup,
+        wifi_event_group,
         WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
         pdTRUE,
         pdFALSE,
@@ -96,7 +96,7 @@ static bool try_full_scanconnect(void) {
     bool connected = (bits & WIFI_CONNECTED_BIT) != 0;
 
     if (connected) {
-        wifi_ap_receord_t info;
+        wifi_ap_record_t info;
         esp_wifi_sta_get_ap_info(&info);
         cache_store(info.primary, info.bssid);
     }

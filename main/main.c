@@ -1,5 +1,7 @@
 #include "driver/gpio.h"
 #include "power_mgmt.h"
+#include "nvs_flash.h"
+#include "wifi_init.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -11,7 +13,7 @@
 #define DEBOUNCE_MS 50
 
 //static QueueHandle_t gpio_evt_queue = NULL;
-//static const char *TAG = "GPIO";
+static const char *TAG = "app_main";
 
 void app_main(void) {
     //gpio_set_direction(PIR_GPIO, GPIO_MODE_INPUT);
@@ -21,9 +23,28 @@ void app_main(void) {
 
     //configure_gpio_interrupts();
     //xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 10, NULL);
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(ret);
 
     power_mgmt_configure_wake_sources();
     power_mgmt_print_wake_reason();
+    
+    bool connected = wifi_connect_fast();
+    ESP_LOGI(TAG, "WIFI connect result: %d", connected);
+
+    esp_err_t disc_err = esp_wifi_disconnect();
+    if (disc_err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_disconnect() returned %s", esp_err_to_name(disc_err));
+    }
+
+    esp_err_t stop_err = esp_wifi_stop();
+    if (stop_err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_stop() returned %s", esp_err_to_name(stop_err));
+    }
 
     ESP_LOGI("app_main", "Sleeping in 5 seconds — trigger a sensor after that.");
     vTaskDelay(pdMS_TO_TICKS(5000));

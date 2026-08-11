@@ -1,0 +1,15 @@
+menu "Security Node WiFi Configuration"
+
+    config WIFI_SSID
+        string "WiFi SSID"
+        default "your_network_name"
+        help
+            SSID of the network to connect to.
+
+    config WIFI_PASSWORD
+        string "WiFi Password"
+        default "your_password"
+        help
+            WPA2 password for the network above.
+
+endmenu
