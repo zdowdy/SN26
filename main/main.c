@@ -2,7 +2,9 @@
 #include "power_mgmt.h"
 #include "nvs_flash.h"
 #include "wifi_init.h"
+#include "http_client.h"
 #include "esp_log.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -31,10 +33,15 @@ void app_main(void) {
     ESP_ERROR_CHECK(ret);
 
     power_mgmt_configure_wake_sources();
+    wake_reason_t reason = power_mgmt_get_wake_reason();
     power_mgmt_print_wake_reason();
     
     bool connected = wifi_connect_fast();
     ESP_LOGI(TAG, "WIFI connect result: %d", connected);
+
+    if (connected) {
+        http_post_event(reason);
+    }
 
     esp_err_t disc_err = esp_wifi_disconnect();
     if (disc_err != ESP_OK) {
