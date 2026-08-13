@@ -53,8 +53,7 @@ void app_main(void) {
         ESP_LOGW(TAG, "esp_wifi_stop() returned %s", esp_err_to_name(stop_err));
     }
 
-    ESP_LOGI("app_main", "Sleeping in 5 seconds — trigger a sensor after that.");
-    vTaskDelay(pdMS_TO_TICKS(5000));
+    power_mgmt_wait_for_wake_pins_clear();
 
     esp_deep_sleep_start();
 }

@@ -15,3 +15,4 @@ typedef enum {
 void power_mgmt_configure_wake_sources(void);
 void power_mgmt_print_wake_reason(void);
 wake_reason_t power_mgmt_get_wake_reason(void);
+void power_mgmt_wait_for_wake_pins_clear(void);

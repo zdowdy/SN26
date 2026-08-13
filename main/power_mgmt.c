@@ -1,9 +1,21 @@
 // power_mgmt.c
 #include "power_mgmt.h"
 #include "esp_log.h"
+#include "esp_bit_defs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <stdbool.h>
+#include <stdint.h>
 
 static const char *TAG = "power_mgmt";
+
+// A stuck/faulty sensor is the only thing this timeout protects against.
+// Waiting out a normal PIR hold time (up to ~30s) costs more charge awake
+// at ~35mA than giving up early and paying for one spurious Wi-Fi
+// reconnect+POST cycle (~80mA for ~1.5s), so the timeout is intentionally
+// short rather than "as long as possible."
+#define PIR_CLEAR_POLL_INTERVAL_MS 100
+#define PIR_CLEAR_TIMEOUT_MS       3000
 
 void power_mgmt_configure_wake_sources(void)
 {
@@ -14,7 +26,7 @@ void power_mgmt_configure_wake_sources(void)
 
     uint64_t wake_pin_mask = (1ULL << PIR_GPIO) | (1ULL << REED_GPIO);
 
-    esp_sleep_enable_ext1_wakeup(wake_pin_mask, ESP_EXT1_WAKEUP_ANY_HIGH);
+    esp_sleep_enable_ext1_wakeup_io(wake_pin_mask, ESP_EXT1_WAKEUP_ANY_HIGH);
 
     ESP_LOGI(TAG, "Wake sources armed: PIR=GPIO%d, REED=GPIO%d (ANY_HIGH)",
              PIR_GPIO, REED_GPIO);
@@ -22,9 +34,9 @@ void power_mgmt_configure_wake_sources(void)
 
 void power_mgmt_print_wake_reason(void)
 {
-    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    uint32_t wakeup_causes = esp_sleep_get_wakeup_causes();
 
-    if (cause == ESP_SLEEP_WAKEUP_EXT1) {
+    if (wakeup_causes & BIT(ESP_SLEEP_WAKEUP_EXT1)) {
         uint64_t wake_pins = esp_sleep_get_ext1_wakeup_status();
 
         bool pir_triggered  = wake_pins & (1ULL << PIR_GPIO);
@@ -40,16 +52,16 @@ void power_mgmt_print_wake_reason(void)
             ESP_LOGI(TAG, "Woke from DEEP SLEEP — cause: unknown pin in mask 0x%llx", wake_pins);
         }
     } else {
-        ESP_LOGI(TAG, "Fresh boot (not a sleep wake). Reason code: %d", cause);
+        ESP_LOGI(TAG, "Fresh boot (not a sleep wake). Wakeup causes bitmask: 0x%lx", (unsigned long)wakeup_causes);
         ESP_LOGI(TAG, "Current PIR pin level:  %d", gpio_get_level(PIR_GPIO));
         ESP_LOGI(TAG, "Current REED pin level: %d", gpio_get_level(REED_GPIO));
     }
 }
 
 wake_reason_t power_mgmt_get_wake_reason(void) {
-    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    uint32_t wakeup_causes = esp_sleep_get_wakeup_causes();
 
-    if (cause != ESP_SLEEP_WAKEUP_EXT1) {
+    if (!(wakeup_causes & BIT(ESP_SLEEP_WAKEUP_EXT1))) {
         return WAKE_REASON_UNKNOWN;
     }
 
@@ -66,4 +78,24 @@ wake_reason_t power_mgmt_get_wake_reason(void) {
     }
 
     return WAKE_REASON_UNKNOWN;
+}
+
+void power_mgmt_wait_for_wake_pins_clear(void)
+{
+    uint32_t waited_ms = 0;
+
+    while (waited_ms < PIR_CLEAR_TIMEOUT_MS) {
+        bool pir_high  = gpio_get_level(PIR_GPIO);
+        bool reed_high = gpio_get_level(REED_GPIO);
+
+        if (!pir_high && !reed_high) {
+            ESP_LOGI(TAG, "Wake pins clear after %lu ms", (unsigned long)waited_ms);
+            return;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(PIR_CLEAR_POLL_INTERVAL_MS));
+        waited_ms += PIR_CLEAR_POLL_INTERVAL_MS;
+    }
+
+    ESP_LOGW(TAG, "Wake pin(s) still high after %d ms timeout — sleeping anyway", PIR_CLEAR_TIMEOUT_MS);
 }
