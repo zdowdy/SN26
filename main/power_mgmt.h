@@ -9,7 +9,8 @@ typedef enum {
     WAKE_REASON_UNKNOWN,
     WAKE_REASON_PIR,
     WAKE_REASON_REED,
-    WAKE_REASON_BOTH
+    WAKE_REASON_BOTH,
+    WAKE_REASON_BOOT
 } wake_reason_t;
 
 void power_mgmt_configure_wake_sources(void);

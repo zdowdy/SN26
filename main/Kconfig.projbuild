@@ -11,9 +11,11 @@ menu "Security Node WiFi Configuration"
         default "your_password"
         help
             WPA2 password for the network above.
-    config BACKEND_URL
-        string "Backend event endpoint URL"
-        default "http://192.168.1.50:8000/event"
+    config BACKEND_BASE_URL
+        string "Backend base URL"
+        default "http://192.168.1.50:8000"
         help
-            Full URL of the FastAPI /event endpoint to POST sensor events to.
+            Scheme + host + port of the FastAPI backend, no trailing slash
+            and no path. Firmware builds /event and /devices/.../last_seq
+            on top of this at runtime.
 endmenu

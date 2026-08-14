@@ -1,30 +1,19 @@
-#include "driver/gpio.h"
 #include "power_mgmt.h"
 #include "nvs_flash.h"
 #include "wifi_init.h"
 #include "http_client.h"
+#include "device_id.h"
+#include "event_seq.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/queue.h"
+#include <stdbool.h>
+#include <stdint.h>
 
-//#define PIR_GPIO 27
-#define LED_GPIO 5
-//#define REED_GPIO 26
-#define DEBOUNCE_MS 50
-
-//static QueueHandle_t gpio_evt_queue = NULL;
 static const char *TAG = "app_main";
 
 void app_main(void) {
-    //gpio_set_direction(PIR_GPIO, GPIO_MODE_INPUT);
-    //gpio_set_direction(LED_GPIO, GPIO_MODE_OUTPUT);
-    //gpio_set_direction(REED_GPIO, GPIO_MODE_INPUT);
-    //gpio_set_pull_mode(REED_GPIO, GPIO_PULLUP_ONLY);
-
-    //configure_gpio_interrupts();
-    //xTaskCreate(gpio_task, "gpio_task", 2048, NULL, 10, NULL);
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -35,12 +24,30 @@ void app_main(void) {
     power_mgmt_configure_wake_sources();
     wake_reason_t reason = power_mgmt_get_wake_reason();
     power_mgmt_print_wake_reason();
-    
+
+    char device_id[DEVICE_ID_STRLEN + 1];
+    device_id_get(device_id, sizeof(device_id));
+    ESP_LOGI(TAG, "Device ID: %s", device_id);
+
     bool connected = wifi_connect_fast();
     ESP_LOGI(TAG, "WIFI connect result: %d", connected);
 
     if (connected) {
-        http_post_event(reason);
+        uint32_t seq;
+
+        if (reason == WAKE_REASON_BOOT) {
+            // RTC memory (and our seq counter with it) was just wiped by
+            // the power cycle. The backend already has every seq we've
+            // ever sent, so ask it where we left off instead of trusting
+            // a counter that just reset to zero.
+            int32_t last_seq = http_get_last_seq(device_id);
+            seq = event_seq_resume((uint32_t)(last_seq + 1));
+            ESP_LOGI(TAG, "Fresh boot: resuming seq at %lu", (unsigned long)seq);
+        } else {
+            seq = event_seq_next();
+        }
+
+        http_post_event(reason, device_id, seq);
     }
 
     esp_err_t disc_err = esp_wifi_disconnect();
