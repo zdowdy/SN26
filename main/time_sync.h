@@ -2,17 +2,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Attempts an SNTP time sync (blocking, with a timeout). Call only on
-// WAKE_REASON_BOOT -- on a normal sleep-wake the system clock already
-// carries correct time forward across deep sleep on its own.
-// Updates the RTC-resident "is time trustworthy" flag and returns its
-// new value.
+// Attempts a blocking SNTP sync. Call only on WAKE_REASON_BOOT -- a normal
+// sleep-wake keeps correct time across deep sleep on its own. Updates the
+// RTC-resident "is time trustworthy" flag and returns its new value.
 bool time_sync_perform(void);
 
 // Whether the current system time can be trusted right now. False until
-// a WAKE_REASON_BOOT wake successfully completes time_sync_perform();
-// stays false across sleep (no retry) until the next fresh boot gives
-// it another chance.
+// a WAKE_REASON_BOOT wake completes time_sync_perform() successfully;
+// stays false until the next fresh boot retries.
 bool time_sync_is_valid(void);
 
 // Current time as Unix epoch seconds. Only meaningful when

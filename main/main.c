@@ -38,28 +38,25 @@ void app_main(void) {
         bool seq_valid = true;
 
         if (reason == WAKE_REASON_BOOT) {
-            // RTC memory (and our seq counter with it) was just wiped by
-            // the power cycle. The backend already has every seq we've
-            // ever sent, so ask it where we left off instead of trusting
-            // a counter that just reset to zero.
+            // RTC memory (and our seq counter with it) was just wiped by the power
+            // cycle. The backend has every seq we've ever sent, so ask it where we
+            // left off instead of trusting a counter that just reset to zero.
             int32_t last_seq;
             if (http_get_last_seq(device_id, &last_seq)) {
                 seq = event_seq_resume((uint32_t)(last_seq + 1));
                 ESP_LOGI(TAG, "Fresh boot: resuming seq at %lu", (unsigned long)seq);
             } else {
-                // No trustworthy resume point after retries -- send the
-                // event anyway (a dropped intrusion alert is worse than a
-                // mislabeled one), but flag seq so the backend doesn't let
-                // this placeholder clobber its real dedup/ordering state.
+                // No trustworthy resume point after retries -- send the event anyway
+                // (a dropped alert is worse than a mislabeled one), but flag seq so the
+                // backend doesn't let this placeholder clobber its real dedup state.
                 seq = event_seq_resume(0);
                 seq_valid = false;
                 ESP_LOGW(TAG, "Fresh boot: last_seq lookup failed after retries; seq marked unreliable");
             }
 
-            // Same story for the system clock -- it was wiped too. Sync it
-            // once here; a normal sleep-wake below just trusts whatever
-            // time_sync_perform() last set, since the clock keeps correct
-            // time across deep sleep on its own.
+            // Same story for the system clock -- it was wiped too, so sync it once
+            // here. A normal sleep-wake below just trusts whatever time_sync_perform()
+            // last set, since the clock keeps correct time across deep sleep.
             if (!time_sync_perform()) {
                 ESP_LOGW(TAG, "Time sync failed; events this boot will report timestamp: null");
             }

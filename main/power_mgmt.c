@@ -10,11 +10,9 @@
 
 static const char *TAG = "power_mgmt";
 
-// A stuck/faulty sensor is the only thing this timeout protects against.
-// Waiting out a normal PIR hold time (up to ~30s) costs more charge awake
-// at ~35mA than giving up early and paying for one spurious Wi-Fi
-// reconnect+POST cycle (~80mA for ~1.5s), so the timeout is intentionally
-// short rather than "as long as possible."
+// Guards against a stuck/faulty sensor. Waiting out a full PIR hold (~30s)
+// costs more charge than giving up early and paying for one spurious
+// reconnect+POST, so this timeout is intentionally short.
 #define PIR_CLEAR_POLL_INTERVAL_MS 100
 #define PIR_CLEAR_TIMEOUT_MS       3000
 
@@ -34,10 +32,9 @@ void power_mgmt_configure_wake_sources(void)
 }
 
 wake_reason_t power_mgmt_get_wake_reason(void) {
-    // esp_sleep_get_wakeup_causes() only means something if this boot
-    // actually resumed from deep sleep. A power-on reset, brownout, or
-    // external reset all land here too, and RTC memory (this cache
-    // included) was just wiped in every one of those cases.
+    // esp_sleep_get_wakeup_causes() only means something after a real
+    // deep-sleep resume. Power-on/brownout/external resets land here too,
+    // and RTC memory (including this cache) was just wiped in those cases.
     if (esp_reset_reason() != ESP_RST_DEEPSLEEP) {
         return WAKE_REASON_BOOT;
     }
