@@ -97,8 +97,12 @@ static bool try_full_scan_connect(void) {
 
     if (connected) {
         wifi_ap_record_t info;
-        esp_wifi_sta_get_ap_info(&info);
-        cache_store(info.primary, info.bssid);
+        esp_err_t err = esp_wifi_sta_get_ap_info(&info);
+        if (err == ESP_OK) {
+            cache_store(info.primary, info.bssid);
+        } else {
+            ESP_LOGW(TAG, "esp_wifi_sta_get_ap_info failed: %s", esp_err_to_name(err));
+        }
     }
     return connected;
 }
