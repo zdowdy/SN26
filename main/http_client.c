@@ -24,16 +24,25 @@ static const char *sensor_type_string(wake_reason_t reason) {
 }
 
 static void build_json_payload(wake_reason_t reason, const char *device_id, uint32_t seq,
+                                bool time_valid, int64_t timestamp,
                                 char *out_buf, size_t buf_size) {
     const char *type_str = sensor_type_string(reason);
-    snprintf(out_buf, buf_size,
-             "{\"device_id\": \"%s\", \"seq\": %lu, \"sensor_type\": \"%s\"}",
-             device_id, (unsigned long)seq, type_str);
+
+    if (time_valid) {
+        snprintf(out_buf, buf_size,
+                 "{\"device_id\": \"%s\", \"seq\": %lu, \"sensor_type\": \"%s\", \"timestamp\": %lld}",
+                 device_id, (unsigned long)seq, type_str, (long long)timestamp);
+    } else {
+        snprintf(out_buf, buf_size,
+                 "{\"device_id\": \"%s\", \"seq\": %lu, \"sensor_type\": \"%s\", \"timestamp\": null}",
+                 device_id, (unsigned long)seq, type_str);
+    }
 }
 
-esp_err_t http_post_event(wake_reason_t reason, const char *device_id, uint32_t seq) {
-    char json_buf[128];
-    build_json_payload(reason, device_id, seq, json_buf, sizeof(json_buf));
+esp_err_t http_post_event(wake_reason_t reason, const char *device_id, uint32_t seq,
+                           bool time_valid, int64_t timestamp) {
+    char json_buf[160];
+    build_json_payload(reason, device_id, seq, time_valid, timestamp, json_buf, sizeof(json_buf));
 
     esp_http_client_config_t config = {
         .url = CONFIG_BACKEND_BASE_URL "/event",

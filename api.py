@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from datetime import datetime, timezone
+from typing import Optional
 
 app = FastAPI()
 
@@ -15,22 +16,30 @@ class EventIn(BaseModel):
     device_id: str
     seq: int
     sensor_type: str
+    timestamp: Optional[int] = None  # device's own clock, Unix epoch seconds; None if unsynced
 
 
 @app.post("/event")
 async def receive_event(event: EventIn):
-    timestamp = datetime.now(timezone.utc).isoformat()
+    received_at = datetime.now(timezone.utc).isoformat()
+    device_time = (
+        datetime.fromtimestamp(event.timestamp, tz=timezone.utc).isoformat()
+        if event.timestamp is not None
+        else None
+    )
     last_seq_by_device[event.device_id] = max(
         last_seq_by_device.get(event.device_id, -1), event.seq
     )
 
-    print(f"[{timestamp}] {event.device_id} seq={event.seq} type={event.sensor_type}")
+    print(f"[{received_at}] {event.device_id} seq={event.seq} type={event.sensor_type} "
+          f"device_time={device_time}")
 
     return {
         "status": "ok",
         "device_id": event.device_id,
         "seq": event.seq,
-        "received_at": timestamp,
+        "device_time": device_time,
+        "received_at": received_at,
     }
 
 

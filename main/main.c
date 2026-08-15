@@ -4,6 +4,7 @@
 #include "http_client.h"
 #include "device_id.h"
 #include "event_seq.h"
+#include "time_sync.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -43,11 +44,19 @@ void app_main(void) {
             int32_t last_seq = http_get_last_seq(device_id);
             seq = event_seq_resume((uint32_t)(last_seq + 1));
             ESP_LOGI(TAG, "Fresh boot: resuming seq at %lu", (unsigned long)seq);
+
+            // Same story for the system clock -- it was wiped too. Sync it
+            // once here; a normal sleep-wake below just trusts whatever
+            // time_sync_perform() last set, since the clock keeps correct
+            // time across deep sleep on its own.
+            if (!time_sync_perform()) {
+                ESP_LOGW(TAG, "Time sync failed; events this boot will report timestamp: null");
+            }
         } else {
             seq = event_seq_next();
         }
 
-        http_post_event(reason, device_id, seq);
+        http_post_event(reason, device_id, seq, time_sync_is_valid(), time_sync_get_unix_time());
     }
 
     esp_err_t disc_err = esp_wifi_disconnect();
