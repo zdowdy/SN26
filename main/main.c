@@ -35,15 +35,26 @@ void app_main(void) {
 
     if (connected) {
         uint32_t seq;
+        bool seq_valid = true;
 
         if (reason == WAKE_REASON_BOOT) {
             // RTC memory (and our seq counter with it) was just wiped by
             // the power cycle. The backend already has every seq we've
             // ever sent, so ask it where we left off instead of trusting
             // a counter that just reset to zero.
-            int32_t last_seq = http_get_last_seq(device_id);
-            seq = event_seq_resume((uint32_t)(last_seq + 1));
-            ESP_LOGI(TAG, "Fresh boot: resuming seq at %lu", (unsigned long)seq);
+            int32_t last_seq;
+            if (http_get_last_seq(device_id, &last_seq)) {
+                seq = event_seq_resume((uint32_t)(last_seq + 1));
+                ESP_LOGI(TAG, "Fresh boot: resuming seq at %lu", (unsigned long)seq);
+            } else {
+                // No trustworthy resume point after retries -- send the
+                // event anyway (a dropped intrusion alert is worse than a
+                // mislabeled one), but flag seq so the backend doesn't let
+                // this placeholder clobber its real dedup/ordering state.
+                seq = event_seq_resume(0);
+                seq_valid = false;
+                ESP_LOGW(TAG, "Fresh boot: last_seq lookup failed after retries; seq marked unreliable");
+            }
 
             // Same story for the system clock -- it was wiped too. Sync it
             // once here; a normal sleep-wake below just trusts whatever
@@ -56,7 +67,7 @@ void app_main(void) {
             seq = event_seq_next();
         }
 
-        http_post_event(reason, device_id, seq, time_sync_is_valid(), time_sync_get_unix_time());
+        http_post_event(reason, device_id, seq, seq_valid, time_sync_is_valid(), time_sync_get_unix_time());
     }
 
     esp_err_t disc_err = esp_wifi_disconnect();

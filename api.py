@@ -15,6 +15,7 @@ last_seq_by_device: dict[str, int] = {}
 class EventIn(BaseModel):
     device_id: str
     seq: int
+    seq_valid: bool = True  # False if the device had no trustworthy resume point; don't use seq for dedup/ordering
     sensor_type: str
     timestamp: Optional[int] = None  # device's own clock, Unix epoch seconds; None if unsynced
 
@@ -27,12 +28,17 @@ async def receive_event(event: EventIn):
         if event.timestamp is not None
         else None
     )
-    last_seq_by_device[event.device_id] = max(
-        last_seq_by_device.get(event.device_id, -1), event.seq
-    )
 
-    print(f"[{received_at}] {event.device_id} seq={event.seq} type={event.sensor_type} "
-          f"device_time={device_time}")
+    if event.seq_valid:
+        last_seq_by_device[event.device_id] = max(
+            last_seq_by_device.get(event.device_id, -1), event.seq
+        )
+    else:
+        print(f"WARNING: {event.device_id} reported seq={event.seq} as unreliable; "
+              f"not updating last_seq tracking")
+
+    print(f"[{received_at}] {event.device_id} seq={event.seq} seq_valid={event.seq_valid} "
+          f"type={event.sensor_type} device_time={device_time}")
 
     return {
         "status": "ok",
