@@ -7,9 +7,9 @@
 // RTC-resident "is time trustworthy" flag and returns its new value.
 bool time_sync_perform(void);
 
-// Whether the current system time can be trusted right now. False until
-// a WAKE_REASON_BOOT wake completes time_sync_perform() successfully;
-// stays false until the next fresh boot retries.
+// Whether the current system time can be trusted right now. False if a
+// WAKE_REASON_BOOT wake hasn't yet completed time_sync_perform()
+// successfully, or if the stored sync flag's CRC no longer matches.
 bool time_sync_is_valid(void);
 
 // Current time as Unix epoch seconds. Only meaningful when

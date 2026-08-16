@@ -1,6 +1,7 @@
 #include "wifi_init.h"
 #include "esp_wifi.h"
 #include "esp_log.h"
+#include "rtc_guard.h"
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -12,15 +13,19 @@ static EventGroupHandle_t wifi_event_group;
 static const char *TAG = "wifi_init";
 
 RTC_DATA_ATTR static rtc_wifi_cache_t rtc_wifi_cache;
+RTC_DATA_ATTR static uint32_t rtc_wifi_cache_crc;
+RTC_DATA_ATTR static uint32_t rtc_wifi_boot_count;
 
 static bool cache_is_valid(void) {
-    return rtc_wifi_cache.magic == WIFI_CACHE_MAGIC;
+    return rtc_wifi_cache.magic == WIFI_CACHE_MAGIC &&
+           rtc_wifi_cache_crc == rtc_guard_crc32(&rtc_wifi_cache, sizeof(rtc_wifi_cache));
 }
 
 static void cache_store(uint8_t channel, const uint8_t bssid[6]) {
     rtc_wifi_cache.magic = WIFI_CACHE_MAGIC;
     rtc_wifi_cache.channel = channel;
     memcpy(rtc_wifi_cache.bssid, bssid, 6);
+    rtc_wifi_cache_crc = rtc_guard_crc32(&rtc_wifi_cache, sizeof(rtc_wifi_cache));
 }
 
 static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
@@ -110,8 +115,8 @@ static bool try_full_scan_connect(void) {
 bool wifi_connect_fast(void) {
     wifi_init_stack();
 
-    rtc_wifi_cache.boot_count++;
-    ESP_LOGI(TAG, "Boot count: %lu", rtc_wifi_cache.boot_count);
+    rtc_wifi_boot_count++;
+    ESP_LOGI(TAG, "Boot count: %lu", rtc_wifi_boot_count);
 
     if (cache_is_valid()) {
         if (try_fast_connect()) {

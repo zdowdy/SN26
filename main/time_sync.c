@@ -3,11 +3,17 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "rtc_guard.h"
 #include <time.h>
 
 static const char *TAG = "time_sync";
 
 RTC_DATA_ATTR static bool s_time_synced = false;
+RTC_DATA_ATTR static uint32_t s_time_synced_crc = 0;
+
+static void update_crc(void) {
+    s_time_synced_crc = rtc_guard_crc32(&s_time_synced, sizeof(s_time_synced));
+}
 
 bool time_sync_perform(void) {
     esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
@@ -17,6 +23,7 @@ bool time_sync_perform(void) {
     esp_netif_sntp_deinit();
 
     s_time_synced = (err == ESP_OK);
+    update_crc();
     if (!s_time_synced) {
         ESP_LOGW(TAG, "SNTP sync failed: %s", esp_err_to_name(err));
     }
@@ -24,6 +31,9 @@ bool time_sync_perform(void) {
 }
 
 bool time_sync_is_valid(void) {
+    if (s_time_synced_crc != rtc_guard_crc32(&s_time_synced, sizeof(s_time_synced))) {
+        return false;
+    }
     return s_time_synced;
 }
 
