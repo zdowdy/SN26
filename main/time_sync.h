@@ -2,15 +2,20 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Attempts a blocking SNTP sync. Call only on WAKE_REASON_BOOT -- a normal
-// sleep-wake keeps correct time across deep sleep on its own. Updates the
-// RTC-resident "is time trustworthy" flag and returns its new value.
+// Attempts a blocking SNTP sync. Call on WAKE_REASON_BOOT, or whenever
+// time_sync_resync_due() says the last sync is too old to trust -- deep
+// sleep's RTC timekeeping drifts and needs periodic correction. Updates
+// the RTC-resident sync state and returns whether it's now trustworthy.
 bool time_sync_perform(void);
 
-// Whether the current system time can be trusted right now. False if a
-// WAKE_REASON_BOOT wake hasn't yet completed time_sync_perform()
-// successfully, or if the stored sync flag's CRC no longer matches.
+// Whether the current system time can be trusted right now. False if
+// time_sync_perform() has never succeeded this boot cycle, or if the
+// stored sync state's CRC no longer matches.
 bool time_sync_is_valid(void);
+
+// Whether enough time has passed since the last successful sync that it
+// should be redone. True if there's no valid prior sync at all.
+bool time_sync_resync_due(void);
 
 // Current time as Unix epoch seconds. Only meaningful when
 // time_sync_is_valid() is true.

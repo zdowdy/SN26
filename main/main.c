@@ -59,11 +59,12 @@ void app_main(void) {
             seq = event_seq_next();
         }
 
-        // Time sync only happens on a fresh boot -- a normal sleep-wake trusts
-        // whatever time_sync_perform() last set, since the clock keeps correct
-        // time across deep sleep on its own (unlike RTC_DATA_ATTR, this isn't
-        // retention memory that a CRC check needs to cover).
-        if (reason == WAKE_REASON_BOOT && !time_sync_perform()) {
+        // Time sync happens on a fresh boot, or whenever the last successful
+        // sync has aged past RESYNC_INTERVAL_SEC -- the RTC keeps *a* clock
+        // running across deep sleep, but not an accurate one, so drift needs
+        // periodic correction rather than trusting one sync indefinitely.
+        bool need_time_sync = (reason == WAKE_REASON_BOOT) || time_sync_resync_due();
+        if (need_time_sync && !time_sync_perform()) {
             ESP_LOGW(TAG, "Time sync failed; events this boot will report timestamp: null");
         }
 
