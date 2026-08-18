@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from .alerts import notify_motion_event
 from .database import create_db_and_tables, get_session
 from .models import Event, EventIn
 
@@ -17,7 +18,11 @@ def on_startup() -> None:
 
 
 @app.post("/event")
-async def receive_event(event: EventIn, session: Session = Depends(get_session)):
+async def receive_event(
+    event: EventIn,
+    background_tasks: BackgroundTasks,
+    session: Session = Depends(get_session),
+):
     row = Event(**event.model_dump())
     session.add(row)
     try:
@@ -26,6 +31,8 @@ async def receive_event(event: EventIn, session: Session = Depends(get_session))
         # Unique (device_id, seq) index rejected this row -- the device is
         # retrying an event we already stored. Fetch that row and answer as
         # if this were a fresh success; the device can't tell the difference.
+        # No new notification: we already alerted for this event the first
+        # time it was stored, and the device retrying doesn't change that.
         session.rollback()
         row = session.exec(
             select(Event).where(
@@ -34,6 +41,13 @@ async def receive_event(event: EventIn, session: Session = Depends(get_session))
         ).first()
     else:
         session.refresh(row)
+        # seq_valid=False means the device has no trustworthy resume point
+        # (e.g. it just rebooted) -- that's device noise, not a security
+        # event, so it's stored but never alerted on.
+        if row.seq_valid:
+            background_tasks.add_task(
+                notify_motion_event, row.device_id, row.sensor_type, row.timestamp
+            )
 
     device_time = (
         datetime.fromtimestamp(row.timestamp, tz=timezone.utc).isoformat()
