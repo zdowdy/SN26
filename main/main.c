@@ -30,8 +30,13 @@ void app_main(void) {
     device_id_get(device_id, sizeof(device_id));
     ESP_LOGI(TAG, "Device ID: %s", device_id);
 
-    bool connected = wifi_connect_fast();
-    ESP_LOGI(TAG, "WIFI connect result: %d", connected);
+    bool connected = false;
+    if (reason != WAKE_REASON_RECHECK) {
+        connected = wifi_connect_fast();
+        ESP_LOGI(TAG, "WIFI connect result: %d", connected);
+    } else {
+        ESP_LOGI(TAG, "Recheck wake -- skipping WiFi, just re-checking wake pins");
+    }
 
     if (connected) {
         uint32_t seq;
@@ -71,14 +76,16 @@ void app_main(void) {
         http_post_event(reason, device_id, seq, seq_valid, time_sync_is_valid(), time_sync_get_unix_time());
     }
 
-    esp_err_t disc_err = esp_wifi_disconnect();
-    if (disc_err != ESP_OK) {
-        ESP_LOGW(TAG, "esp_wifi_disconnect() returned %s", esp_err_to_name(disc_err));
-    }
+    if (reason != WAKE_REASON_RECHECK) {
+        esp_err_t disc_err = esp_wifi_disconnect();
+        if (disc_err != ESP_OK) {
+            ESP_LOGW(TAG, "esp_wifi_disconnect() returned %s", esp_err_to_name(disc_err));
+        }
 
-    esp_err_t stop_err = esp_wifi_stop();
-    if (stop_err != ESP_OK) {
-        ESP_LOGW(TAG, "esp_wifi_stop() returned %s", esp_err_to_name(stop_err));
+        esp_err_t stop_err = esp_wifi_stop();
+        if (stop_err != ESP_OK) {
+            ESP_LOGW(TAG, "esp_wifi_stop() returned %s", esp_err_to_name(stop_err));
+        }
     }
 
     power_mgmt_wait_for_wake_pins_clear();
