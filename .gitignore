@@ -48,6 +48,9 @@ cmake_install.cmake
 install_manifest.txt
 CTestTestfile.cmake
 
+# SQLite database files
+*.db
+
 # Python environment files
 *.pyc
 *.pyo
