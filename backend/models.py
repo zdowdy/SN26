@@ -30,3 +30,13 @@ class Event(EventIn, table=True):
             sqlite_where=text("seq_valid = 1"),
         ),
     )
+
+
+class DeviceNotifyState(SQLModel, table=True):
+    __tablename__ = "device_notify_state"
+
+    # Cooldown is tracked per sensor_type, not just per device, so a PIR
+    # trigger's cooldown doesn't suppress a REED trigger seconds later.
+    device_id: str = Field(primary_key=True)
+    sensor_type: str = Field(primary_key=True)
+    last_notified_at: datetime
