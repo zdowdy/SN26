@@ -13,6 +13,14 @@ class EventIn(SQLModel):
     timestamp: Optional[int] = None  # device's own clock, Unix epoch seconds; None if unsynced
 
 
+class EventBatchIn(SQLModel):
+    # How many events were sitting in the device's NVS queue when this
+    # batch was sent -- a property of the device's backlog, not of any one
+    # event, so it's reported once per batch rather than per event.
+    backlog_depth: int
+    events: list[EventIn]
+
+
 class Event(EventIn, table=True):
     __tablename__ = "events"
 

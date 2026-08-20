@@ -3,12 +3,18 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include <string.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define LAST_SEQ_MAX_ATTEMPTS 3
 #define LAST_SEQ_RETRY_DELAY_MS 500
+
+// Sized for EVENT_QUEUE_CAPACITY events at up to ~150 bytes each (worst
+// case: a full 32-bit seq, "motion_and_door", and a 64-bit timestamp),
+// plus the batch wrapper -- with generous headroom.
+#define BATCH_JSON_BUF_SIZE 2048
 
 static const char *TAG = "http_client";
 
@@ -28,50 +34,84 @@ static const char *sensor_type_string(wake_reason_t reason) {
     }
 }
 
-static void build_json_payload(wake_reason_t reason, const char *device_id, uint32_t seq,
-                                bool seq_valid, bool time_valid, int64_t timestamp,
-                                char *out_buf, size_t buf_size) {
-    const char *type_str = sensor_type_string(reason);
-    const char *seq_valid_str = seq_valid ? "true" : "false";
-
-    if (time_valid) {
-        snprintf(out_buf, buf_size,
-                 "{\"device_id\": \"%s\", \"seq\": %lu, \"seq_valid\": %s, \"sensor_type\": \"%s\", \"timestamp\": %lld}",
-                 device_id, (unsigned long)seq, seq_valid_str, type_str, (long long)timestamp);
-    } else {
-        snprintf(out_buf, buf_size,
-                 "{\"device_id\": \"%s\", \"seq\": %lu, \"seq_valid\": %s, \"sensor_type\": \"%s\", \"timestamp\": null}",
-                 device_id, (unsigned long)seq, seq_valid_str, type_str);
+// Appends formatted text at `offset`, clamping the returned offset to
+// buf_size so a later call can never underflow buf_size - offset even if
+// this write was truncated.
+static size_t append_json(char *buf, size_t buf_size, size_t offset, const char *fmt, ...) {
+    if (offset >= buf_size) {
+        return offset;
     }
+    va_list args;
+    va_start(args, fmt);
+    int written = vsnprintf(buf + offset, buf_size - offset, fmt, args);
+    va_end(args);
+    if (written < 0) {
+        return offset;
+    }
+    size_t new_offset = offset + (size_t)written;
+    return new_offset < buf_size ? new_offset : buf_size;
 }
 
-esp_err_t http_post_event(wake_reason_t reason, const char *device_id, uint32_t seq,
-                           bool seq_valid, bool time_valid, int64_t timestamp) {
-    char json_buf[192];
-    build_json_payload(reason, device_id, seq, seq_valid, time_valid, timestamp, json_buf, sizeof(json_buf));
+static void build_batch_json_payload(const char *device_id, const queued_event_t *events,
+                                      uint8_t count, uint8_t backlog_depth,
+                                      char *out_buf, size_t buf_size) {
+    size_t offset = 0;
+    offset = append_json(out_buf, buf_size, offset,
+                          "{\"backlog_depth\": %u, \"events\": [", (unsigned)backlog_depth);
+
+    for (uint8_t i = 0; i < count; i++) {
+        const queued_event_t *e = &events[i];
+        offset = append_json(out_buf, buf_size, offset,
+                              "%s{\"device_id\": \"%s\", \"seq\": %lu, \"seq_valid\": %s, "
+                              "\"sensor_type\": \"%s\", \"timestamp\": ",
+                              i == 0 ? "" : ", ", device_id, (unsigned long)e->seq,
+                              e->seq_valid ? "true" : "false", sensor_type_string(e->reason));
+        offset = e->time_valid
+                     ? append_json(out_buf, buf_size, offset, "%lld}", (long long)e->timestamp)
+                     : append_json(out_buf, buf_size, offset, "null}");
+    }
+
+    append_json(out_buf, buf_size, offset, "]}");
+}
+
+esp_err_t http_post_events_batch(const char *device_id, const queued_event_t *events,
+                                  uint8_t count, uint8_t backlog_depth) {
+    if (count == 0) {
+        return ESP_OK;
+    }
+
+    char *json_buf = malloc(BATCH_JSON_BUF_SIZE);
+    if (json_buf == NULL) {
+        ESP_LOGE(TAG, "Failed to allocate %d-byte batch JSON buffer", BATCH_JSON_BUF_SIZE);
+        return ESP_ERR_NO_MEM;
+    }
+    build_batch_json_payload(device_id, events, count, backlog_depth, json_buf, BATCH_JSON_BUF_SIZE);
 
     esp_http_client_config_t config = {
-        .url = CONFIG_BACKEND_BASE_URL "/event",
+        .url = CONFIG_BACKEND_BASE_URL "/events/batch",
         .method = HTTP_METHOD_POST,
-        .timeout_ms = 5000,
+        .timeout_ms = 8000, // a full batch can take longer than one event
     };
-
     esp_http_client_handle_t client = esp_http_client_init(&config);
-
     esp_http_client_set_header(client, "Content-Type", "application/json");
     esp_http_client_set_post_field(client, json_buf, strlen(json_buf));
 
     esp_err_t err = esp_http_client_perform(client);
-
+    int status = -1;
     if (err == ESP_OK) {
-        int status = esp_http_client_get_status_code(client);
-        ESP_LOGI(TAG, "POST /event completed, status = %d", status);
+        status = esp_http_client_get_status_code(client);
+        ESP_LOGI(TAG, "POST /events/batch completed, status = %d, count = %u", status, (unsigned)count);
     } else {
-        ESP_LOGW(TAG, "POST /event failed: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "POST /events/batch failed: %s", esp_err_to_name(err));
     }
 
     esp_http_client_cleanup(client);
-    return err;
+    free(json_buf);
+
+    if (err != ESP_OK) {
+        return err;
+    }
+    return (status >= 200 && status < 300) ? ESP_OK : ESP_FAIL;
 }
 
 static bool http_get_last_seq_once(const char *device_id, int32_t *out_seq) {

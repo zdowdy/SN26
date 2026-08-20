@@ -7,7 +7,7 @@ from sqlmodel import Session, select
 
 from .alerts import notify_motion_event
 from .database import create_db_and_tables, get_session
-from .models import Event, EventIn
+from .models import Event, EventBatchIn, EventIn
 
 app = FastAPI()
 
@@ -17,12 +17,9 @@ def on_startup() -> None:
     create_db_and_tables()
 
 
-@app.post("/event")
-async def receive_event(
-    event: EventIn,
-    background_tasks: BackgroundTasks,
-    session: Session = Depends(get_session),
-):
+def _insert_event(
+    event: EventIn, session: Session, background_tasks: BackgroundTasks
+) -> Event:
     row = Event(**event.model_dump())
     session.add(row)
     try:
@@ -48,7 +45,10 @@ async def receive_event(
             background_tasks.add_task(
                 notify_motion_event, row.device_id, row.sensor_type, row.timestamp
             )
+    return row
 
+
+def _event_response(row: Event) -> dict:
     device_time = (
         datetime.fromtimestamp(row.timestamp, tz=timezone.utc).isoformat()
         if row.timestamp is not None
@@ -60,6 +60,37 @@ async def receive_event(
         "seq": row.seq,
         "device_time": device_time,
         "received_at": row.received_at.isoformat(),
+    }
+
+
+@app.post("/event")
+async def receive_event(
+    event: EventIn,
+    background_tasks: BackgroundTasks,
+    session: Session = Depends(get_session),
+):
+    row = _insert_event(event, session, background_tasks)
+    return _event_response(row)
+
+
+@app.post("/events/batch")
+async def receive_events_batch(
+    batch: EventBatchIn,
+    background_tasks: BackgroundTasks,
+    session: Session = Depends(get_session),
+):
+    # Each event goes through the same idempotent insert as a single POST,
+    # so a device that delivers the same batch twice (e.g. it thought the
+    # first attempt failed) can't create duplicate rows or duplicate alerts.
+    results = [
+        _event_response(_insert_event(event, session, background_tasks))
+        for event in batch.events
+    ]
+    return {
+        "status": "ok",
+        "received": len(results),
+        "backlog_depth": batch.backlog_depth,
+        "results": results,
     }
 
 
