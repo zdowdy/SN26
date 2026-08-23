@@ -4,6 +4,7 @@
 #include "http_client.h"
 #include "device_id.h"
 #include "event_seq.h"
+#include "event_queue.h"
 #include "time_sync.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
@@ -30,6 +31,23 @@ void app_main(void) {
     device_id_get(device_id, sizeof(device_id));
     ESP_LOGI(TAG, "Device ID: %s", device_id);
 
+    // Resume from the backend whenever local state can't be trusted -- either
+    // RTC memory was just wiped by a power cycle, or (rarer) it silently
+    // corrupted during retention and the CRC no longer matches.
+    bool need_seq_resume = (reason == WAKE_REASON_BOOT) || !event_seq_is_valid();
+
+    if (reason != WAKE_REASON_RECHECK && !need_seq_resume) {
+        // Common path: local seq state is trustworthy, so this wake's event
+        // can be made durable right now, before the radio -- the one part
+        // of this cycle that can actually fail -- ever comes up. Whatever
+        // time state is already cached from a past sync is good enough;
+        // this event doesn't wait on a fresh SNTP round-trip.
+        uint32_t seq = event_seq_next();
+        bool time_valid = time_sync_is_valid();
+        int64_t timestamp = time_valid ? time_sync_get_unix_time() : 0;
+        event_queue_push(seq, /*seq_valid=*/true, reason, time_valid, timestamp);
+    }
+
     bool connected = false;
     if (reason != WAKE_REASON_RECHECK) {
         connected = wifi_connect_fast();
@@ -39,16 +57,14 @@ void app_main(void) {
     }
 
     if (connected) {
-        uint32_t seq;
-        bool seq_valid = true;
-
-        // Resume from the backend whenever local state can't be trusted -- either
-        // RTC memory was just wiped by a power cycle, or (rarer) it silently
-        // corrupted during retention and the CRC no longer matches.
-        bool need_seq_resume = (reason == WAKE_REASON_BOOT) || !event_seq_is_valid();
-
         if (need_seq_resume) {
+            // Rare path: local seq state can't be trusted, so -- unlike the
+            // common path above -- this event can't be made durable until
+            // the backend tells us where to resume. There's no way around
+            // needing the radio up first for this one case.
             int32_t last_seq;
+            uint32_t seq;
+            bool seq_valid = true;
             if (http_get_last_seq(device_id, &last_seq)) {
                 seq = event_seq_resume((uint32_t)(last_seq + 1));
                 ESP_LOGI(TAG, "Resuming seq at %lu", (unsigned long)seq);
@@ -60,20 +76,39 @@ void app_main(void) {
                 seq_valid = false;
                 ESP_LOGW(TAG, "last_seq lookup failed after retries; seq marked unreliable");
             }
-        } else {
-            seq = event_seq_next();
+
+            if (!time_sync_perform()) {
+                ESP_LOGW(TAG, "Time sync failed; this event will report timestamp: null");
+            }
+            bool time_valid = time_sync_is_valid();
+            event_queue_push(seq, seq_valid, reason, time_valid,
+                              time_valid ? time_sync_get_unix_time() : 0);
+        } else if (time_sync_resync_due()) {
+            // The RTC keeps *a* clock running across deep sleep, but not an
+            // accurate one, so drift needs periodic correction. This only
+            // benefits events from here on -- it doesn't retroactively fix
+            // the timestamp already recorded for this wake's event above.
+            if (!time_sync_perform()) {
+                ESP_LOGW(TAG, "Time sync resync failed; future events may report timestamp: null");
+            }
         }
 
-        // Time sync happens on a fresh boot, or whenever the last successful
-        // sync has aged past RESYNC_INTERVAL_SEC -- the RTC keeps *a* clock
-        // running across deep sleep, but not an accurate one, so drift needs
-        // periodic correction rather than trusting one sync indefinitely.
-        bool need_time_sync = (reason == WAKE_REASON_BOOT) || time_sync_resync_due();
-        if (need_time_sync && !time_sync_perform()) {
-            ESP_LOGW(TAG, "Time sync failed; events this boot will report timestamp: null");
-        }
+        uint8_t backlog_depth = event_queue_count();
+        queued_event_t pending[EVENT_QUEUE_CAPACITY];
+        uint8_t pending_count = event_queue_peek_all(pending, EVENT_QUEUE_CAPACITY);
 
-        http_post_event(reason, device_id, seq, seq_valid, time_sync_is_valid(), time_sync_get_unix_time());
+        if (pending_count > 0) {
+            esp_err_t post_err = http_post_events_batch(device_id, pending, pending_count, backlog_depth);
+            if (post_err == ESP_OK) {
+                event_queue_clear();
+                ESP_LOGI(TAG, "Delivered and cleared %u queued event(s)", (unsigned)pending_count);
+            } else {
+                ESP_LOGW(TAG, "Batch delivery failed; keeping %u event(s) queued for next wake",
+                         (unsigned)pending_count);
+            }
+        }
+    } else if (need_seq_resume && reason != WAKE_REASON_RECHECK) {
+        ESP_LOGW(TAG, "WiFi unavailable and seq needs backend resume -- this wake's event could not be queued");
     }
 
     if (reason != WAKE_REASON_RECHECK) {
