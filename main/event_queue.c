@@ -10,7 +10,7 @@ static const char *TAG = "event_queue";
 #define KEY_HEAD "head"
 #define KEY_COUNT "count"
 
-static bool nvs_open_mode(nvs_open_mode_t mode, nvs_handle_t *out_handle) {
+static bool evtq_open(nvs_open_mode_t mode, nvs_handle_t *out_handle) {
     esp_err_t err = nvs_open(NVS_NAMESPACE, mode, out_handle);
     if (err != ESP_OK) {
         // Expected on the very first boot ever, before this namespace has
@@ -37,7 +37,7 @@ static void slot_key(uint8_t index, char *out, size_t out_size) {
 void event_queue_push(uint32_t seq, bool seq_valid, wake_reason_t reason,
                        bool time_valid, int64_t timestamp) {
     nvs_handle_t handle;
-    if (!nvs_open_mode(NVS_READWRITE, &handle)) {
+    if (!evtq_open(NVS_READWRITE, &handle)) {
         ESP_LOGE(TAG, "Could not open NVS -- event lost: seq=%lu", (unsigned long)seq);
         return;
     }
@@ -77,7 +77,7 @@ void event_queue_push(uint32_t seq, bool seq_valid, wake_reason_t reason,
 
 uint8_t event_queue_count(void) {
     nvs_handle_t handle;
-    if (!nvs_open_mode(NVS_READONLY, &handle)) {
+    if (!evtq_open(NVS_READONLY, &handle)) {
         return 0;
     }
     uint8_t count = get_u8_or(handle, KEY_COUNT, 0);
@@ -87,7 +87,7 @@ uint8_t event_queue_count(void) {
 
 uint8_t event_queue_peek_all(queued_event_t *out_events, uint8_t max_out) {
     nvs_handle_t handle;
-    if (!nvs_open_mode(NVS_READONLY, &handle)) {
+    if (!evtq_open(NVS_READONLY, &handle)) {
         return 0;
     }
 
@@ -115,7 +115,7 @@ uint8_t event_queue_peek_all(queued_event_t *out_events, uint8_t max_out) {
 
 void event_queue_clear(void) {
     nvs_handle_t handle;
-    if (!nvs_open_mode(NVS_READWRITE, &handle)) {
+    if (!evtq_open(NVS_READWRITE, &handle)) {
         return;
     }
     nvs_set_u8(handle, KEY_HEAD, 0);
