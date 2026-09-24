@@ -5,14 +5,19 @@
 #include "freertos/FreeRTOS.h"
 #include "rtc_guard.h"
 #include <time.h>
+#include <sys/time.h>
 
 static const char *TAG = "time_sync";
 
-// Deep sleep keeps time using the RTC slow clock, which on this board falls
-// back to an uncalibrated internal oscillator -- field-measured at ~1%
-// drift (12s over an 18-minute gap). 45 minutes keeps worst-case error
-// under the ~30s this system can tolerate for correlating events.
-#define RESYNC_INTERVAL_SEC (45 * 60)
+// Every wake now grounds the system clock from the DS3231 hardware RTC
+// (see main.c's time_sync_adopt_external_time() call), not the internal
+// RTC slow clock -- so this interval only needs to bound the DS3231's own
+// drift (~2ppm, roughly 1-2 minutes/year), not the internal oscillator's
+// ~1% drift that originally justified 45 minutes. At ~2ppm, accumulating
+// this system's ~30s tolerance takes on the order of 6 months; a week
+// keeps a large margin under that while still regularly confirming the
+// network path and the DS3231 itself are still working.
+#define RESYNC_INTERVAL_SEC (7 * 24 * 60 * 60)
 
 typedef struct {
     bool synced;
@@ -51,6 +56,21 @@ bool time_sync_perform(void) {
         ESP_LOGW(TAG, "SNTP sync failed: %s", esp_err_to_name(err));
     }
     return s_state.synced;
+}
+
+void time_sync_adopt_external_time(const struct tm *authoritative_time) {
+    struct tm tm_copy = *authoritative_time;
+    time_t epoch = mktime(&tm_copy);
+
+    struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
+    settimeofday(&tv, NULL);
+
+    // Deliberately does not touch last_sync_time -- this isn't an SNTP
+    // round-trip, so it must not reset time_sync_resync_due()'s clock.
+    s_state.synced = true;
+    update_crc();
+
+    ESP_LOGI(TAG, "System time adopted from external RTC");
 }
 
 bool time_sync_is_valid(void) {
