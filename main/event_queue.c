@@ -113,6 +113,28 @@ uint8_t event_queue_peek_all(queued_event_t *out_events, uint8_t max_out) {
     return n;
 }
 
+bool event_queue_max_valid_seq(uint32_t *out_seq) {
+    queued_event_t events[EVENT_QUEUE_CAPACITY];
+    uint8_t n = event_queue_peek_all(events, EVENT_QUEUE_CAPACITY);
+
+    bool found = false;
+    uint32_t max_seq = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        // A seq_valid=false entry carries a placeholder seq (0), not a real
+        // number the backend will dedup against -- it can't collide, so it
+        // doesn't constrain the resume point.
+        if (events[i].seq_valid && (!found || events[i].seq > max_seq)) {
+            max_seq = events[i].seq;
+            found = true;
+        }
+    }
+
+    if (found) {
+        *out_seq = max_seq;
+    }
+    return found;
+}
+
 void event_queue_clear(void) {
     nvs_handle_t handle;
     if (!evtq_open(NVS_READWRITE, &handle)) {

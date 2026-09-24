@@ -6,14 +6,36 @@
 #include "event_seq.h"
 #include "event_queue.h"
 #include "time_sync.h"
+#include "i2c_bus.h"
+#include "DS3231.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdbool.h>
 #include <stdint.h>
+#include <time.h>
 
 static const char *TAG = "app_main";
+
+// Writes the just-corrected system clock back into the DS3231 so its own
+// (tiny, but real) drift gets periodically re-anchored against true SNTP
+// ground truth. Only called after a successful time_sync_perform() -- there
+// is nothing freshly-correct to write back otherwise.
+static void sync_ds3231_from_system_clock(i2c_master_dev_handle_t ds3231_handle) {
+    if (ds3231_handle == NULL) {
+        return;
+    }
+
+    time_t now = time(NULL);
+    struct tm utc_tm;
+    gmtime_r(&now, &utc_tm);
+
+    esp_err_t err = ds3231_set_time(ds3231_handle, &utc_tm);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to write corrected time back to DS3231: %s", esp_err_to_name(err));
+    }
+}
 
 void app_main(void) {
     esp_err_t ret = nvs_flash_init();
@@ -30,6 +52,25 @@ void app_main(void) {
     char device_id[DEVICE_ID_STRLEN + 1];
     device_id_get(device_id, sizeof(device_id));
     ESP_LOGI(TAG, "Device ID: %s", device_id);
+
+    // Ground this wake's system clock from the DS3231 before anything else
+    // reads it -- unlike RTC_DATA_ATTR state, the DS3231 survives a full
+    // power cycle, and it drifts far less than the internal RTC between
+    // wakes. Skipped on RECHECK wakes since those never push an event and
+    // have nothing that needs an accurate timestamp.
+    i2c_master_bus_handle_t bus_handle = NULL;
+    i2c_master_dev_handle_t ds3231_handle = NULL;
+
+    if (reason != WAKE_REASON_RECHECK) {
+        struct tm rtc_time;
+        if (i2c_bus_init(&bus_handle) == ESP_OK &&
+            ds3231_init(bus_handle, &ds3231_handle) == ESP_OK &&
+            ds3231_get_time(ds3231_handle, &rtc_time) == ESP_OK) {
+            time_sync_adopt_external_time(&rtc_time);
+        } else {
+            ESP_LOGW(TAG, "Could not read DS3231; system time not corrected this wake");
+        }
+    }
 
     // Resume from the backend whenever local state can't be trusted -- either
     // RTC memory was just wiped by a power cycle, or (rarer) it silently
@@ -66,7 +107,20 @@ void app_main(void) {
             uint32_t seq;
             bool seq_valid = true;
             if (http_get_last_seq(device_id, &last_seq)) {
-                seq = event_seq_resume((uint32_t)(last_seq + 1));
+                // The backend only knows seqs it has *received*. Events queued
+                // before a power loss already own seqs it has never seen --
+                // resuming from last_seq alone would reuse one, and the
+                // backend's dedup would silently discard whichever event
+                // arrived second. Resume past both.
+                int64_t resume_from = (int64_t)last_seq + 1;
+                uint32_t max_queued;
+                if (event_queue_max_valid_seq(&max_queued) &&
+                    (int64_t)max_queued + 1 > resume_from) {
+                    ESP_LOGI(TAG, "Queue holds undelivered seq %lu (backend last_seq=%ld); resuming past it",
+                             (unsigned long)max_queued, (long)last_seq);
+                    resume_from = (int64_t)max_queued + 1;
+                }
+                seq = event_seq_resume((uint32_t)resume_from);
                 ESP_LOGI(TAG, "Resuming seq at %lu", (unsigned long)seq);
             } else {
                 // No trustworthy resume point after retries -- send the event anyway
@@ -79,6 +133,8 @@ void app_main(void) {
 
             if (!time_sync_perform()) {
                 ESP_LOGW(TAG, "Time sync failed; this event will report timestamp: null");
+            } else {
+                sync_ds3231_from_system_clock(ds3231_handle);
             }
             bool time_valid = time_sync_is_valid();
             event_queue_push(seq, seq_valid, reason, time_valid,
@@ -90,6 +146,8 @@ void app_main(void) {
             // the timestamp already recorded for this wake's event above.
             if (!time_sync_perform()) {
                 ESP_LOGW(TAG, "Time sync resync failed; future events may report timestamp: null");
+            } else {
+                sync_ds3231_from_system_clock(ds3231_handle);
             }
         }
 
