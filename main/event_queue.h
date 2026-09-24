@@ -33,6 +33,15 @@ uint8_t event_queue_count(void);
 // the queue -- call event_queue_clear() only after delivery is confirmed.
 uint8_t event_queue_peek_all(queued_event_t *out_events, uint8_t max_out);
 
+// Finds the highest seq among queued events whose seq is trustworthy
+// (seq_valid). Returns false if the queue is empty or holds only
+// unreliable-seq placeholders, leaving *out_seq untouched.
+//
+// Needed after a power loss: queued events already own seq numbers the
+// backend has never seen, so the backend's last_seq alone isn't a safe
+// resume point.
+bool event_queue_max_valid_seq(uint32_t *out_seq);
+
 // Removes all currently queued events. Call only after a batch has been
 // confirmed delivered -- calling it before that silently loses events.
 void event_queue_clear(void);

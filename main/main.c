@@ -107,7 +107,20 @@ void app_main(void) {
             uint32_t seq;
             bool seq_valid = true;
             if (http_get_last_seq(device_id, &last_seq)) {
-                seq = event_seq_resume((uint32_t)(last_seq + 1));
+                // The backend only knows seqs it has *received*. Events queued
+                // before a power loss already own seqs it has never seen --
+                // resuming from last_seq alone would reuse one, and the
+                // backend's dedup would silently discard whichever event
+                // arrived second. Resume past both.
+                int64_t resume_from = (int64_t)last_seq + 1;
+                uint32_t max_queued;
+                if (event_queue_max_valid_seq(&max_queued) &&
+                    (int64_t)max_queued + 1 > resume_from) {
+                    ESP_LOGI(TAG, "Queue holds undelivered seq %lu (backend last_seq=%ld); resuming past it",
+                             (unsigned long)max_queued, (long)last_seq);
+                    resume_from = (int64_t)max_queued + 1;
+                }
+                seq = event_seq_resume((uint32_t)resume_from);
                 ESP_LOGI(TAG, "Resuming seq at %lu", (unsigned long)seq);
             } else {
                 // No trustworthy resume point after retries -- send the event anyway
