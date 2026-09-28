@@ -1,3 +1,4 @@
+import logging
 import os
 from datetime import datetime, timezone
 from typing import Optional
@@ -8,6 +9,8 @@ from sqlmodel import Session
 from .database import engine
 from .models import DeviceNotifyState
 
+logger = logging.getLogger(__name__)
+
 NOTIFY_COOLDOWN_SECONDS = int(os.environ.get("NOTIFY_COOLDOWN_SECONDS", "60"))
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
@@ -15,6 +18,11 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
 def _send_telegram_message(text: str) -> None:
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        # A missing env var used to drop every alert silently -- say so.
+        logger.warning(
+            "Telegram alert NOT sent (TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID unset): %s",
+            text,
+        )
         return
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     try:
