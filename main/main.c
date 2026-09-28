@@ -72,10 +72,11 @@ void app_main(void) {
         }
     }
 
-    // Resume from the backend whenever local state can't be trusted -- either
-    // RTC memory was just wiped by a power cycle, or (rarer) it silently
-    // corrupted during retention and the CRC no longer matches.
-    bool need_seq_resume = (reason == WAKE_REASON_BOOT) || !event_seq_is_valid();
+    // Resume from the backend whenever local state can't be trusted -- RTC
+    // memory was just wiped by a power cycle, it silently corrupted during
+    // retention (CRC mismatch), or an earlier resume failed and the counter
+    // is only a placeholder that would collide with seqs already stored.
+    bool need_seq_resume = (reason == WAKE_REASON_BOOT) || !event_seq_is_trusted();
 
     if (reason != WAKE_REASON_RECHECK && !need_seq_resume) {
         // Common path: local seq state is trustworthy, so this wake's event
@@ -126,7 +127,9 @@ void app_main(void) {
                 // No trustworthy resume point after retries -- send the event anyway
                 // (a dropped alert is worse than a mislabeled one), but flag seq so the
                 // backend doesn't let this placeholder clobber its real dedup state.
-                seq = event_seq_resume(0);
+                // Marking it untrusted makes the next wake retry the resume
+                // rather than counting up from 0 into seqs the backend already has.
+                seq = event_seq_mark_untrusted();
                 seq_valid = false;
                 ESP_LOGW(TAG, "last_seq lookup failed after retries; seq marked unreliable");
             }
@@ -166,7 +169,16 @@ void app_main(void) {
             }
         }
     } else if (need_seq_resume && reason != WAKE_REASON_RECHECK) {
-        ESP_LOGW(TAG, "WiFi unavailable and seq needs backend resume -- this wake's event could not be queued");
+        // Can't ask the backend where to resume, but dropping the event
+        // would leave no record of it anywhere. Same rule as a failed
+        // resume: queue it now under a placeholder seq flagged invalid, so
+        // it can't collide with a real one. trusted stays 0, so the next
+        // wake with WiFi retries the resume.
+        uint32_t seq = event_seq_mark_untrusted();
+        bool time_valid = time_sync_is_valid();
+        int64_t timestamp = time_valid ? time_sync_get_unix_time() : 0;
+        event_queue_push(seq, /*seq_valid=*/false, reason, time_valid, timestamp);
+        ESP_LOGW(TAG, "WiFi unavailable and seq needs backend resume -- queued event under placeholder seq");
     }
 
     if (reason != WAKE_REASON_RECHECK) {

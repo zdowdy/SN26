@@ -38,10 +38,12 @@ def _insert_event(
         ).first()
     else:
         session.refresh(row)
-        # seq_valid=False means the device has no trustworthy resume point
-        # (e.g. it just rebooted) -- that's device noise, not a security
-        # event, so it's stored but never alerted on.
-        if row.seq_valid:
+        # seq_valid only says whether seq is usable for dedup -- not whether
+        # this was a real intrusion. A PIR/reed event queued while the device
+        # couldn't resume its seq still gets alerted on. Only an untrusted
+        # boot event is device noise. Placeholder rows skip the unique index,
+        # so a retried one can alert twice; two alerts beat zero.
+        if row.seq_valid or row.sensor_type != "boot":
             background_tasks.add_task(
                 notify_motion_event, row.device_id, row.sensor_type, row.timestamp
             )
