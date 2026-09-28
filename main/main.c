@@ -169,7 +169,16 @@ void app_main(void) {
             }
         }
     } else if (need_seq_resume && reason != WAKE_REASON_RECHECK) {
-        ESP_LOGW(TAG, "WiFi unavailable and seq needs backend resume -- this wake's event could not be queued");
+        // Can't ask the backend where to resume, but dropping the event
+        // would leave no record of it anywhere. Same rule as a failed
+        // resume: queue it now under a placeholder seq flagged invalid, so
+        // it can't collide with a real one. trusted stays 0, so the next
+        // wake with WiFi retries the resume.
+        uint32_t seq = event_seq_mark_untrusted();
+        bool time_valid = time_sync_is_valid();
+        int64_t timestamp = time_valid ? time_sync_get_unix_time() : 0;
+        event_queue_push(seq, /*seq_valid=*/false, reason, time_valid, timestamp);
+        ESP_LOGW(TAG, "WiFi unavailable and seq needs backend resume -- queued event under placeholder seq");
     }
 
     if (reason != WAKE_REASON_RECHECK) {
