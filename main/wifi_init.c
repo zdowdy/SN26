@@ -1,5 +1,6 @@
 #include "wifi_init.h"
 #include "esp_wifi.h"
+#include "esp_netif.h"
 #include "esp_log.h"
 #include "rtc_guard.h"
 #include <string.h>
@@ -38,12 +39,72 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
     }
 }
 
+#ifdef CONFIG_STATIC_IP_ENABLE
+// Replaces the DHCP exchange with fixed addressing. Must run after the netif
+// exists and before esp_wifi_connect(), so the DHCP client never gets a
+// chance to run.
+//
+// Values come from CONFIG_STATIC_IP_ADDR / _NETMASK / _GATEWAY / _DNS
+// (strings, e.g. "192.168.1.6").
+//
+// Errors are logged and the function returns early rather than aborting, so a
+// bad config doesn't reboot-loop the node.
+static void apply_static_ip(esp_netif_t *netif) {
+    // The DHCP client was attached by esp_netif_create_default_wifi_sta().
+    // Setting an address by hand while it's still running is refused, so it
+    // has to be stopped first. "Already stopped" is fine -- that's the state
+    // we want.
+    esp_err_t err = esp_netif_dhcpc_stop(netif);
+    if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        ESP_LOGE(TAG, "Failed to stop DHCP client: %s", esp_err_to_name(err));
+        return;
+    }
+
+    // esp_netif_str_to_ip4 writes the parsed address into the variable we
+    // point it at, so each call targets one field of the struct.
+    esp_netif_ip_info_t ip_info = {0};
+    if (esp_netif_str_to_ip4(CONFIG_STATIC_IP_ADDR, &ip_info.ip) != ESP_OK ||
+        esp_netif_str_to_ip4(CONFIG_STATIC_IP_NETMASK, &ip_info.netmask) != ESP_OK ||
+        esp_netif_str_to_ip4(CONFIG_STATIC_IP_GATEWAY, &ip_info.gw) != ESP_OK) {
+        ESP_LOGE(TAG, "Static IP config has an invalid address string");
+        return;
+    }
+
+    err = esp_netif_set_ip_info(netif, &ip_info);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set static IP info: %s", esp_err_to_name(err));
+        return;
+    }
+
+    // DNS is a separate struct: its address field can hold IPv4 or IPv6, so
+    // the type has to be set too or the stack won't know which was filled in.
+    esp_netif_dns_info_t dns = {0};
+    if (esp_netif_str_to_ip4(CONFIG_STATIC_IP_DNS, &dns.ip.u_addr.ip4) != ESP_OK) {
+        ESP_LOGE(TAG, "Static IP config has an invalid DNS string");
+        return;
+    }
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+
+    err = esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set DNS server: %s", esp_err_to_name(err));
+        return;
+    }
+
+    ESP_LOGI(TAG, "Static IP configured: %s", CONFIG_STATIC_IP_ADDR);
+}
+#endif
+
 static void wifi_init_stack(void) {
     wifi_event_group = xEventGroupCreate();
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_sta();
+    esp_netif_t *sta_netif = esp_netif_create_default_wifi_sta();
+#ifdef CONFIG_STATIC_IP_ENABLE
+    apply_static_ip(sta_netif);
+#endif
+    (void)sta_netif;
 
     wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init_cfg));
