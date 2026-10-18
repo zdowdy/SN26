@@ -18,4 +18,34 @@ menu "Security Node WiFi Configuration"
             Scheme + host + port of the FastAPI backend, no trailing slash
             and no path. Firmware builds /event and /devices/.../last_seq
             on top of this at runtime.
+
+    config STATIC_IP_ENABLE
+        bool "Use a static IP instead of DHCP"
+        default n
+        help
+            Skips the DHCP exchange on every wake. The router must hold a
+            DHCP reservation for this address so it never hands it out to
+            another device.
+
+    config STATIC_IP_ADDR
+        string "Node IP address"
+        default "192.168.1.6"
+        depends on STATIC_IP_ENABLE
+
+    config STATIC_IP_NETMASK
+        string "Netmask"
+        default "255.255.255.0"
+        depends on STATIC_IP_ENABLE
+
+    config STATIC_IP_GATEWAY
+        string "Gateway"
+        default "192.168.1.1"
+        depends on STATIC_IP_ENABLE
+
+    config STATIC_IP_DNS
+        string "DNS server"
+        default "192.168.1.1"
+        depends on STATIC_IP_ENABLE
+        help
+            Needed by SNTP to resolve pool.ntp.org.
 endmenu
