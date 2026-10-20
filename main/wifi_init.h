@@ -17,4 +17,8 @@ typedef struct {
 
 bool wifi_connect_fast(void);
 
+// Tell wifi_init that Wi-Fi was up but the backend couldn't be reached, so it
+// can work out whether the static IP config is to blame.
+void wifi_report_backend_unreachable(void);
+
 #endif

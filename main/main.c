@@ -166,6 +166,7 @@ void app_main(void) {
             } else {
                 ESP_LOGW(TAG, "Batch delivery failed; keeping %u event(s) queued for next wake",
                          (unsigned)pending_count);
+                wifi_report_backend_unreachable();
             }
         }
     } else if (need_seq_resume && reason != WAKE_REASON_RECHECK) {

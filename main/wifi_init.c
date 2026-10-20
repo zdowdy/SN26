@@ -39,6 +39,18 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
     }
 }
 
+// Set once we've learned the static address doesn't match this network; every
+// later wake then skips apply_static_ip() and uses DHCP. Lives in RTC memory
+// like the AP cache, so a power cycle wipes it and the next wake simply tries
+// static again (costing at most one failed wake before it re-learns).
+// No CRC: a corrupted flag only flips which mode the next wake tries first.
+RTC_DATA_ATTR static bool rtc_static_ip_rejected;
+// Set once DHCP has confirmed the static address is right, so a backend outage
+// doesn't repeat the DHCP check on every wake.
+RTC_DATA_ATTR static bool rtc_static_ip_verified;
+
+static esp_netif_t *s_sta_netif;
+
 #ifdef CONFIG_STATIC_IP_ENABLE
 // Replaces the DHCP exchange with fixed addressing. Must run after the netif
 // exists and before esp_wifi_connect(), so the DHCP client never gets a
@@ -100,11 +112,14 @@ static void wifi_init_stack(void) {
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_t *sta_netif = esp_netif_create_default_wifi_sta();
+    s_sta_netif = esp_netif_create_default_wifi_sta();
 #ifdef CONFIG_STATIC_IP_ENABLE
-    apply_static_ip(sta_netif);
+    if (!rtc_static_ip_rejected) {
+        apply_static_ip(s_sta_netif);
+    } else {
+        ESP_LOGI(TAG, "Static IP previously rejected, using DHCP");
+    }
 #endif
-    (void)sta_netif;
 
     wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init_cfg));
@@ -171,6 +186,69 @@ static bool try_full_scan_connect(void) {
         }
     }
     return connected;
+}
+
+// Called by main.c when Wi-Fi associated but the backend couldn't be reached.
+// With a static IP that is ambiguous: the address may be wrong for this
+// network, or the backend may just be down. DHCP tells us which -- if the
+// router's answer matches what we hard-coded, the static config was fine.
+void wifi_report_backend_unreachable(void) {
+#ifdef CONFIG_STATIC_IP_ENABLE
+    // Already on DHCP, or already proved the static address matches the
+    // router -- either way there is nothing new to learn, and skipping keeps a
+    // backend outage from costing a DHCP exchange on every wake.
+    if (rtc_static_ip_rejected || rtc_static_ip_verified) {
+        return;
+    }
+
+    // The connect wait consumed the bit already; clearing again makes sure a
+    // set bit below can only have come from the lease we are about to request.
+    xEventGroupClearBits(wifi_event_group, WIFI_CONNECTED_BIT);
+
+    esp_err_t err = esp_netif_dhcpc_start(s_sta_netif);
+    if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) {
+        ESP_LOGE(TAG, "Failed to start DHCP client: %s", esp_err_to_name(err));
+        return;
+    }
+
+    EventBits_t bits = xEventGroupWaitBits(
+        wifi_event_group,
+        WIFI_CONNECTED_BIT,
+        pdTRUE,
+        pdFALSE,
+        pdMS_TO_TICKS(5000));
+    if (!(bits & WIFI_CONNECTED_BIT)) {
+        // No lease means no evidence either way, so leave both flags alone.
+        ESP_LOGW(TAG, "No DHCP lease within 5 s; cannot tell whether static IP is wrong");
+        return;
+    }
+
+    esp_netif_ip_info_t leased;
+    err = esp_netif_get_ip_info(s_sta_netif, &leased);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to read DHCP lease: %s", esp_err_to_name(err));
+        return;
+    }
+
+    esp_ip4_addr_t static_ip;
+    if (esp_netif_str_to_ip4(CONFIG_STATIC_IP_ADDR, &static_ip) != ESP_OK) {
+        ESP_LOGE(TAG, "Static IP config has an invalid address string");
+        return;
+    }
+
+    // Only the IP is compared: the backend sits on the same subnet, so a wrong
+    // gateway or netmask can't be why this POST failed. A bad gateway shows up
+    // later, where it's actually used (SNTP/DNS leaving the subnet).
+    if (leased.ip.addr == static_ip.addr) {
+        rtc_static_ip_verified = true;
+        ESP_LOGI(TAG, "DHCP lease matches static config; static IP is fine, backend is the problem");
+        return;
+    }
+
+    rtc_static_ip_rejected = true;
+    ESP_LOGW(TAG, "Static IP %s does not match DHCP lease " IPSTR "; using DHCP from next wake",
+             CONFIG_STATIC_IP_ADDR, IP2STR(&leased.ip));
+#endif
 }
 
 bool wifi_connect_fast(void) {
