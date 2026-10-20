@@ -152,6 +152,44 @@ static void wifi_init_stack(void) {
     ESP_ERROR_CHECK(esp_wifi_start());
 }
 
+// Applies cfg, starts a connect attempt and waits for the result. A failed
+// driver call returns false straight away instead of sitting out the timeout
+// for an event that can never arrive.
+static bool connect_with_config(wifi_config_t *cfg, uint32_t timeout_ms) {
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_set_config failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    err = esp_wifi_connect();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_connect failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    EventBits_t bits = xEventGroupWaitBits(
+        wifi_event_group,
+        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
+        pdTRUE,
+        pdFALSE,
+        pdMS_TO_TICKS(timeout_ms));
+
+    return (bits & WIFI_CONNECTED_BIT) != 0;
+}
+
+// Cancels a connect attempt that is still in progress. The driver reports the
+// abort with a DISCONNECTED event, which sets WIFI_FAIL_BIT asynchronously; if
+// that stale bit were left behind, the next attempt's wait would return
+// "failed" immediately. Waiting briefly for it (and clearing it) prevents that.
+static void abort_pending_connect(void) {
+    esp_err_t err = esp_wifi_disconnect();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_disconnect returned %s", esp_err_to_name(err));
+    }
+    xEventGroupWaitBits(wifi_event_group, WIFI_FAIL_BIT, pdTRUE, pdFALSE, pdMS_TO_TICKS(100));
+}
+
 static bool try_fast_connect(void) {
     ESP_LOGI(TAG, "Attempting fast connect (channel%d)", rtc_wifi_cache.channel);
 
@@ -161,17 +199,7 @@ static bool try_fast_connect(void) {
     memcpy(cfg.sta.bssid, rtc_wifi_cache.bssid, 6);
     cfg.sta.bssid_set = true;
 
-    esp_wifi_set_config(WIFI_IF_STA, &cfg);
-    esp_wifi_connect();
-
-    EventBits_t bits = xEventGroupWaitBits (
-        wifi_event_group,
-        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
-        pdTRUE,
-        pdFALSE,
-        pdMS_TO_TICKS(3000));
-    
-    return (bits & WIFI_CONNECTED_BIT) != 0;
+    return connect_with_config(&cfg, 3000);
 }
 
 static bool try_full_scan_connect(void) {
@@ -181,17 +209,11 @@ static bool try_full_scan_connect(void) {
     set_sta_credentials(&cfg);
     cfg.sta.bssid_set = false;
 
-    esp_wifi_set_config(WIFI_IF_STA, &cfg);
-    esp_wifi_connect();
+    // A fast-connect attempt that timed out leaves the station mid-connect,
+    // and esp_wifi_connect() would then be refused. Abort it first.
+    abort_pending_connect();
 
-    EventBits_t bits = xEventGroupWaitBits(
-        wifi_event_group,
-        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
-        pdTRUE,
-        pdFALSE,
-        pdMS_TO_TICKS(7000));
-
-    bool connected = (bits & WIFI_CONNECTED_BIT) != 0;
+    bool connected = connect_with_config(&cfg, 7000);
 
     if (connected) {
         wifi_ap_record_t info;
