@@ -29,6 +29,25 @@ static void cache_store(uint8_t channel, const uint8_t bssid[6]) {
     rtc_wifi_cache_crc = rtc_guard_crc32(&rtc_wifi_cache, sizeof(rtc_wifi_cache));
 }
 
+// CONFIG_WIFI_SSID / _PASSWORD are string literals, so sizeof() is known at
+// compile time and an oversized value fails the build instead of overflowing
+// the fixed-size fields in wifi_config_t at runtime.
+// The SSID field holds up to 32 bytes with no terminator required; the
+// password field holds up to 63 characters plus the terminator.
+#define STA_SSID_FIELD_SIZE sizeof(((wifi_config_t *)0)->sta.ssid)
+#define STA_PASSWORD_FIELD_SIZE sizeof(((wifi_config_t *)0)->sta.password)
+_Static_assert(sizeof(CONFIG_WIFI_SSID) - 1 <= STA_SSID_FIELD_SIZE,
+               "CONFIG_WIFI_SSID is longer than 32 bytes");
+_Static_assert(sizeof(CONFIG_WIFI_PASSWORD) <= STA_PASSWORD_FIELD_SIZE,
+               "CONFIG_WIFI_PASSWORD is longer than 63 characters");
+
+// cfg must be zero-initialised by the caller; only the bytes of the string
+// are copied, so any unused tail of each field stays zero.
+static void set_sta_credentials(wifi_config_t *cfg) {
+    memcpy(cfg->sta.ssid, CONFIG_WIFI_SSID, sizeof(CONFIG_WIFI_SSID) - 1);
+    memcpy(cfg->sta.password, CONFIG_WIFI_PASSWORD, sizeof(CONFIG_WIFI_PASSWORD));
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         ESP_LOGW(TAG, "WiFi disconnected/failed");
@@ -137,8 +156,7 @@ static bool try_fast_connect(void) {
     ESP_LOGI(TAG, "Attempting fast connect (channel%d)", rtc_wifi_cache.channel);
 
     wifi_config_t cfg = {0};
-    strcpy((char *)cfg.sta.ssid, CONFIG_WIFI_SSID);
-    strcpy((char *)cfg.sta.password, CONFIG_WIFI_PASSWORD);
+    set_sta_credentials(&cfg);
     cfg.sta.channel = rtc_wifi_cache.channel;
     memcpy(cfg.sta.bssid, rtc_wifi_cache.bssid, 6);
     cfg.sta.bssid_set = true;
@@ -160,8 +178,7 @@ static bool try_full_scan_connect(void) {
     ESP_LOGI(TAG, "Falling back to full scan");
 
     wifi_config_t cfg = {0};
-    strcpy((char *)cfg.sta.ssid, CONFIG_WIFI_SSID);
-    strcpy((char *)cfg.sta.password, CONFIG_WIFI_PASSWORD);
+    set_sta_credentials(&cfg);
     cfg.sta.bssid_set = false;
 
     esp_wifi_set_config(WIFI_IF_STA, &cfg);
