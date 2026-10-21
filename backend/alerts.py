@@ -36,6 +36,21 @@ def notify_motion_event(
 ) -> None:
     now = datetime.now(timezone.utc)
 
+    when = (
+        datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+        if timestamp is not None
+        else "unknown time"
+    )
+
+    if sensor_type == "boot":
+        # A restart isn't an intrusion, but an unexplained one can be a tamper
+        # signal (power cut), so it still alerts -- worded as a restart, and
+        # with no cooldown, since a healthy node restarts rarely.
+        _send_telegram_message(
+            f"Node {device_id} restarted (power loss or reset) at {when}"
+        )
+        return
+
     with Session(engine) as session:
         state = session.get(DeviceNotifyState, (device_id, sensor_type))
         if state is not None:
@@ -54,9 +69,4 @@ def notify_motion_event(
         session.add(state)
         session.commit()
 
-    when = (
-        datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
-        if timestamp is not None
-        else "unknown time"
-    )
     _send_telegram_message(f"{sensor_type} detected on {device_id} at {when}")
