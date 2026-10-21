@@ -290,6 +290,29 @@ void wifi_report_backend_unreachable(void) {
 #endif
 }
 
+// A fast connect can succeed against an AP that has moved (e.g. the router
+// came back on another channel), but only the full-scan path rewrites the
+// cache, so the stale channel would be reused -- and cost a slow scan -- on
+// every later wake. Call this after a successful connect.
+//
+// No separate validity check: a garbage cache simply shows up as "differs"
+// and gets overwritten with the real values.
+static void refresh_cache_if_changed(void) {
+    wifi_ap_record_t info;
+    esp_err_t err = esp_wifi_sta_get_ap_info(&info);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_sta_get_ap_info failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    if (info.primary != rtc_wifi_cache.channel ||
+        memcmp(info.bssid, rtc_wifi_cache.bssid, sizeof(info.bssid)) != 0) {
+        ESP_LOGI(TAG, "AP changed (channel %d -> %d); refreshing WiFi cache",
+                 rtc_wifi_cache.channel, info.primary);
+        cache_store(info.primary, info.bssid);
+    }
+}
+
 bool wifi_connect_fast(void) {
     wifi_init_stack();
 
@@ -298,6 +321,7 @@ bool wifi_connect_fast(void) {
 
     if (cache_is_valid()) {
         if (try_fast_connect()) {
+            refresh_cache_if_changed();
             return true;
         }
         ESP_LOGW(TAG, "Fast connect failed, falling back");
