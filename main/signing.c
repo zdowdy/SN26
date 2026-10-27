@@ -19,6 +19,7 @@ bool signing_hmac_hex(const uint8_t *msg, size_t msg_len, char out_hex[SIGNATURE
     }
     if (psa_crypto_init()!=PSA_SUCCESS) {
         ESP_LOGE(TAG, "The library is not ready for use");
+        return false;
     }
     //
     // TODO 2: get the SHA-256 descriptor with mbedtls_md_info_from_type(
@@ -37,10 +38,12 @@ bool signing_hmac_hex(const uint8_t *msg, size_t msg_len, char out_hex[SIGNATURE
     psa_status_t status=psa_import_key(&attr,(const uint8_t *)CONFIG_HMAC_SECRET,strlen(CONFIG_HMAC_SECRET),&key_id);
 
     if (status!=PSA_SUCCESS) {
-        ESP_LOGE(TAG, "");
+        ESP_LOGE(TAG, "Key import unsuccessful: %d", status);
+        return false;
     }
 
     uint8_t mac[HMAC_SHA256_BYTES];
+    size_t mac_length=0;
 
     // TODO 3: compute the MAC in one call with mbedtls_md_hmac(md_info, key,
     //         key_len, msg, msg_len, mac), where mac is a HMAC_SHA256_BYTES
@@ -48,9 +51,15 @@ bool signing_hmac_hex(const uint8_t *msg, size_t msg_len, char out_hex[SIGNATURE
     //         CONFIG_HMAC_SECRET as bytes -- which length do you pass, with or
     //         without the terminating NUL? It must match what the backend uses
     //         (NODE_HMAC_SECRET.encode()).
-    int stat_code = mbedtls_md_hmac(descriptor, (const unsigned char *)CONFIG_HMAC_SECRET, strlen(CONFIG_HMAC_SECRET), msg, msg_len, mac);
-    if (stat_code!=0) {
-        ESP_LOGE(TAG, "Mac not computed: %d", stat_code);
+    status=psa_mac_compute(key_id, alg, msg, msg_len, mac, sizeof(mac), &mac_length);
+    psa_destroy_key(key_id);
+    if (status!=PSA_SUCCESS) {
+        ESP_LOGE(TAG, "Error mac not computed PSA rejected call: %d", status);
+        return false;
+    }
+
+    if (mac_length!=HMAC_SHA256_BYTES) {
+        ESP_LOGE(TAG, "Mac length does not match check buffer and algorithm");
         return false;
     }
     // TODO 4: turn the 32 MAC bytes into 64 lowercase hex characters in
