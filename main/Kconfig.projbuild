@@ -19,6 +19,16 @@ menu "Security Node WiFi Configuration"
             and no path. Firmware builds /event and /devices/.../last_seq
             on top of this at runtime.
 
+    config HMAC_SECRET
+        string "Shared HMAC secret"
+        default ""
+        help
+            Key used to sign every request to the backend. Must equal the
+            backend's NODE_HMAC_SECRET. Leave the default empty here and set
+            the real value through menuconfig: it is stored in sdkconfig,
+            which is gitignored. Never commit it. While empty, the node
+            refuses to send (events stay queued).
+
     config STATIC_IP_ENABLE
         bool "Use a static IP instead of DHCP"
         default n

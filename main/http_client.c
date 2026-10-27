@@ -1,6 +1,7 @@
 #include "http_client.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "signing.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdarg.h>
@@ -87,6 +88,15 @@ esp_err_t http_post_events_batch(const char *device_id, const queued_event_t *ev
     }
     build_batch_json_payload(device_id, events, count, backlog_depth, json_buf, BATCH_JSON_BUF_SIZE);
 
+    // Sign the exact bytes that will be sent: the same buffer and the same
+    // length that set_post_field() gets below, never a rebuilt copy.
+    char signature[SIGNATURE_HEX_LEN + 1];
+    if (!signing_hmac_hex((const uint8_t *)json_buf, strlen(json_buf), signature)) {
+        ESP_LOGE(TAG, "Could not sign batch; not sending it unsigned");
+        free(json_buf);
+        return ESP_FAIL;
+    }
+
     esp_http_client_config_t config = {
         .url = CONFIG_BACKEND_BASE_URL "/events/batch",
         .method = HTTP_METHOD_POST,
@@ -94,6 +104,7 @@ esp_err_t http_post_events_batch(const char *device_id, const queued_event_t *ev
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "X-Signature", signature);
     esp_http_client_set_post_field(client, json_buf, strlen(json_buf));
 
     esp_err_t err = esp_http_client_perform(client);

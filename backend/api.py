@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from .alerts import notify_motion_event
+from .auth import verify_signature
 from .database import create_db_and_tables, get_session
 from .models import Event, EventBatchIn, EventIn
 
@@ -65,7 +66,7 @@ def _event_response(row: Event) -> dict:
     }
 
 
-@app.post("/event")
+@app.post("/event", dependencies=[Depends(verify_signature)])
 async def receive_event(
     event: EventIn,
     background_tasks: BackgroundTasks,
@@ -75,7 +76,7 @@ async def receive_event(
     return _event_response(row)
 
 
-@app.post("/events/batch")
+@app.post("/events/batch", dependencies=[Depends(verify_signature)])
 async def receive_events_batch(
     batch: EventBatchIn,
     background_tasks: BackgroundTasks,
