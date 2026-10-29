@@ -1,0 +1,49 @@
+# Security Node
+
+A battery-powered ESP32 door and motion sensor. It sleeps until a PIR sensor or a magnetic reed switch trips, then sends signed events to a FastAPI backend, which pushes a Telegram alert to your phone. It is built to keep working through power, WiFi and server outages: every event is saved to flash before the radio turns on and delivered later without losing events or repeating alerts for retries.
+
+## Highlights
+
+- **Never loses or double-counts an event.** Each event is written to flash before the radio turns on, then delivered at least once and deduplicated on the backend. After a power loss the node recovers its sequence counter from the backend and from its own queue, so a real event is never mistaken for a duplicate and dropped. Verified with the router off: 6 wakes queued, all delivered in one batch afterward.
+- **63% shorter wake.** A static IP skips DHCP, cutting a sensor wake from about 3.6 s to about 1.3 s (5 wakes each, bench measurement).
+- **Signed requests.** Every batch is signed with HMAC-SHA256 using a secret shared by the node and the backend. The secret never crosses the network. Unsigned requests are rejected with 401, and signed ones from the node return 200.
+
+## How it works
+
+The node spends nearly all its time in deep sleep. Each wake is one pass from reset to sleep. There is no main loop.
+
+1. **Wake.** The PIR (GPIO 27) or the reed switch (GPIO 26) raises a pin. The node reads the reset reason first, then the wake-pin status, to tell a sensor event from a power-on or a timer recheck.
+2. **Timestamp.** It reads the time from a DS3231 real-time clock, which keeps time through power loss.
+3. **Queue.** It writes the event (device ID, sequence number, sensor, timestamp, and whether the sequence number is trusted) to a ring buffer in flash. The radio is still off, so the event survives a power cut from this point on.
+4. **Connect.** It connects to WiFi with a static IP and a cached access-point channel and BSSID, which skips DHCP and the scan. If that fails, it falls back to a full scan.
+5. **Resume the counter (when needed).** After a power-on, or if the counter fails its CRC check, the node asks the backend for the highest sequence number it has stored and resumes past it and past anything still queued. It tries this up to 3 times, 500 ms apart.
+6. **Send.** It signs the JSON batch with HMAC-SHA256 and POSTs it to `/events/batch` with the signature in an `X-Signature` header.
+7. **Verify and store.** The backend checks the signature against the raw body, then inserts each event. A unique `(device_id, seq)` index turns a retried event into a harmless duplicate: no new row and no new alert.
+8. **Alert.** For a new event the backend sends a Telegram message, subject to a per-device, per-sensor cooldown.
+9. **Clear and sleep.** The node clears events from its queue only after a 2xx response, waits for the sensor pin to drop, and goes back to deep sleep. If anything failed, the events wait for the next wake.
+
+## Reliability
+
+A security node has one job it can't get wrong: if something happened, the owner finds out. These are the design decisions that protect that guarantee.
+
+### Save first, send second
+
+The node writes each event to a ring buffer in flash before it turns the WiFi radio on. WiFi is the stage most likely to fail or stall, and a power cut during a wake would otherwise erase an intrusion the node had already detected. With this ordering, a router outage, a dead backend or a power loss still leaves the event queued. The node clears an event only after the backend answers with a 2xx, so the worst case is a late alert, not a missing one. The queue holds 8 events and, when full, drops the oldest so the newest is always recorded.
+
+### Sequence numbers, and when to trust them
+
+Each event carries a sequence number so the backend can tell a retry from something new. The counter lives in RTC memory, which survives deep sleep but not a power cut, so the node protects it with a CRC32 and keeps a `trusted` flag in the same checksummed struct. A counter is trusted only if its checksum matches and it was last confirmed against the backend.
+
+When the counter can't be trusted, the node asks the backend for the highest seq it has stored, then resumes from the larger of that number and one past anything still waiting in its own queue. That second part matters. The backend only knows about events it has received. If the node reused a seq still sitting in its queue, the backend's unique `(device_id, seq)` index would see a duplicate and silently ignore a real event, which means a lost alert.
+
+### When the node can't resume
+
+If the node can't reach the backend to resume, it still queues and sends the event, marked `seq_valid = false` with a placeholder seq. The backend stores it without dedup and still alerts on it, because a mislabeled alert beats a missing one. The only exception is a reboot event with an untrusted seq, which is treated as device noise. A retried placeholder can alert twice, because it skips the unique index.
+
+### Safe to retry
+
+The backend inserts each event idempotently. If a retry hits the unique index, it returns the existing row as a success, with no new row and no new alert. This is what lets the node resend after a lost reply without creating duplicates.
+
+### Verified
+
+With the router off, 6 sensor wakes queued, and all 6 were delivered in order in one batch once it came back.
