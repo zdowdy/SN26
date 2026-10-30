@@ -47,3 +47,26 @@ The backend inserts each event idempotently. If a retry hits the unique index, i
 ### Verified
 
 With the router off, 6 sensor wakes queued, and all 6 were delivered in order in one batch once it came back.
+
+## Security
+
+Every batch the node sends gets signed with HMAC-SHA256, which is similar to a fingerprint of that batch that can only be made if you know the "secret". It prevents any attackers on my network from forging events and tampering with the body of the events. If the signature is missing or wrong, the backend rejects the request with a 401 and stores nothing.
+
+- **Forging:** without the secret, an attacker can't make a request the backend will accept. A fake event is worse than a false alarm. If an attacker sends an event with the seq number my node is about to use, the backend would treat my real event as a duplicate and silently drop it.
+- **Tampering:** if someone catches a real batch and changes even one byte, like turning `door` into `motion`, the fingerprint no longer matches and the backend rejects it.
+
+The "secret" is the key to the HMAC, and it is never sent over the network to prevent an attacker from gaining access to it. It is held in two different locations: one is in the flash of the device and the other comes from the backend's OS environment. On the node it's stored in `sdkconfig`, which is gitignored and has never been committed. If the secret is left empty, the node refuses to send and the events stay queued until it's set. To set the secret, see [Hardware and setup](#hardware-and-setup).
+
+In the current version there are limitations to what the HMAC can protect. Two of the most notable: it is unable to protect an event from being blocked from reaching the backend, and the events are sent as plain text, so anyone on the network can read them and see when I'm home. I do plan on adding TLS (Transport Layer Security) on top of the HMAC to encrypt the events being sent to the backend. See [Limitations and future work](#limitations-and-future-work).
+
+## Hardware and setup
+
+### Setting the shared secret
+
+The node and the backend must use the same secret.
+
+1. Run `idf.py menuconfig`.
+2. Go to **Security Node WiFi Configuration**, then **Shared HMAC secret**, and enter the secret.
+3. Save and exit. The value is written to `sdkconfig`.
+4. Run `idf.py build flash`. The secret is compiled into the firmware.
+5. On the backend, set the same value before starting the server: `$env:NODE_HMAC_SECRET = "<secret>"`.
