@@ -79,12 +79,73 @@ A 3000 mAh 18650 at 129 mA lasts about 23 hours. Getting to 90 days would need a
 
 ## Hardware and setup
 
-### Setting the shared secret
+### Parts
 
-The node and the backend must use the same secret.
+- ESP32-DevKitC 32E
+- HC-SR501 PIR motion sensor
+- Door reed switch with magnet
+- DS3231 real-time clock module with a CR2032 backup battery (keeps the time when the main battery is out)
+- 3000 mAh 18650 battery
+- 18650 battery shield ("5V 3A / 3V 1A output", SW6008 chip, with a HOLD button)
+- Breadboard and jumper wires
 
-1. Run `idf.py menuconfig`.
-2. Go to **Security Node WiFi Configuration**, then **Shared HMAC secret**, and enter the secret.
-3. Save and exit. The value is written to `sdkconfig`.
-4. Run `idf.py build flash`. The secret is compiled into the firmware.
-5. On the backend, set the same value before starting the server: `$env:NODE_HMAC_SECRET = "<secret>"`.
+### Wiring
+
+The shield's 5V output powers everything. The PIR needs 5V, and the ESP32's onboard regulator turns 5V into 3.3V for the other parts. The shield's 3V output is unused.
+
+| From | To |
+|---|---|
+| Shield 5V | 5V rail |
+| 5V rail | HC-SR501 VCC, DevKitC 5V pin |
+| DevKitC 3V3 pin | 3.3V rail |
+| 3.3V rail | DS3231 VCC, reed switch lead 1 |
+| Reed switch lead 2 | GPIO 26 |
+| HC-SR501 OUT | GPIO 27 |
+| DS3231 SDA | GPIO 21 |
+| DS3231 SCL | GPIO 22 |
+| All GND pins | GND rail |
+
+The HC-SR501 runs on 5V, but its OUT pin only goes up to 3.3V, so it's safe to wire straight to the ESP32. The reed switch doesn't need a resistor: the firmware turns on the ESP32's internal pull-down on GPIO 26, so the pin reads LOW until the switch closes and connects it to 3.3V.
+
+Put the shield in HOLD mode, or it will shut off when the ESP32 goes to sleep (see [Power](#power)).
+
+### Firmware
+
+The firmware is built with ESP-IDF 6.0.2.
+
+1. Run `idf.py menuconfig` and go to **Security Node WiFi Configuration**. Set:
+   - **WiFi SSID** and **WiFi Password**
+   - **Backend base URL**: the IP and port of the PC running the backend, e.g. `http://192.168.1.4:8000`
+   - **Shared HMAC secret**: any long random string. The backend needs the same value.
+   - **Use a static IP instead of DHCP** (optional): makes each wake much shorter. Reserve the address in your router first so nothing else gets it.
+2. Save and exit. The settings are written to `sdkconfig`, which is gitignored, so your WiFi password and secret stay out of git.
+3. Run `idf.py -p <PORT> build flash monitor`. If it can't connect, hold BOOT, tap EN, and keep holding BOOT until flashing starts.
+
+You don't need to set the clock. On first boot the node gets the time over the internet (SNTP) and writes it to the DS3231.
+
+### Backend
+
+The backend is a FastAPI server that stores events in SQLite and sends Telegram alerts. Use a different terminal from the one you build the firmware in, so the Python environment and ESP-IDF don't get mixed up.
+
+1. Make a Telegram bot: message **@BotFather** on Telegram, send `/newbot`, and copy the token it gives you.
+2. Get your chat ID: send your new bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser. The number in `"chat":{"id":...}` is your chat ID.
+3. From the repo root, create a virtual environment and install the dependencies (`fastapi`, `uvicorn`, `sqlmodel`, `httpx`):
+   ```powershell
+   python -m venv backend-env
+   .\backend-env\Scripts\Activate.ps1
+   pip install -r backend/requirements.txt
+   ```
+4. Set the environment variables in the same terminal you'll run the server from. `NODE_HMAC_SECRET` must match the **Shared HMAC secret** you set in menuconfig exactly, or every request from the node gets rejected with 401.
+   ```powershell
+   $env:NODE_HMAC_SECRET = "<same secret as menuconfig>"
+   $env:TELEGRAM_BOT_TOKEN = "<token from BotFather>"
+   $env:TELEGRAM_CHAT_ID = "<your chat ID>"
+   # optional, default 60
+   $env:NOTIFY_COOLDOWN_SECONDS = "60"
+   ```
+5. From the repo root, start the server:
+   ```powershell
+   uvicorn backend.api:app --host 0.0.0.0 --port 8000
+   ```
+
+The database file `security_node.db` is created in whatever folder you start the server from, so always start it from the repo root. If the node can't reach the backend, check that Windows Firewall isn't blocking port 8000.
