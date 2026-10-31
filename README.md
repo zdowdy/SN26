@@ -59,6 +59,24 @@ The "secret" is the key to the HMAC, and it is never sent over the network to pr
 
 In the current version there are limitations to what the HMAC can protect. Two of the most notable: it is unable to protect an event from being blocked from reaching the backend, and the events are sent as plain text, so anyone on the network can read them and see when I'm home. I do plan on adding TLS (Transport Layer Security) on top of the HMAC to encrypt the events being sent to the backend. See [Limitations and future work](#limitations-and-future-work).
 
+## Power
+
+The battery life right now is about 1 day, not the months I was aiming for. The firmware isn't the problem. The battery shield is.
+
+### What I measured
+
+I put my multimeter in series with the battery and measured the node while it was asleep. The whole system was pulling about 129 mA, when a sleeping ESP32 should be using a few mA at most. To find where it was going, I took the system apart one piece at a time. The shield by itself, with nothing connected and in HOLD mode (which keeps the output on all the time), pulled about 124 mA. That means the ESP32 side was only using about 5-6 mA, so the ESP32 was sleeping like it should.
+
+Without HOLD, the shield draws about 10.5 mA, then shuts itself off after about 40 seconds. That means HOLD mode alone costs about 113 mA. The shield is built around an SW6008 power bank chip, which turns its output off when the load gets small. A sleeping ESP32 is a small load, so HOLD mode is the only way to keep this shield powering the node.
+
+### Why the static IP doesn't help battery life
+
+The static IP cut each wake from about 3.6 s to about 1.3 s. Assuming the radio draws about 200 mA while it's on (not measured, because WiFi peaks go past my meter's 250 mA fuse), that saves about 0.12 mAh per wake. One hour of sleep at 129 mA uses 129 mAh. The node would need about 1,000 wakes to save as much as it spends in one hour asleep. When the node sleeps almost all the time, the sleep current decides the battery life.
+
+### The fix
+
+A 3000 mAh 18650 at 129 mA lasts about 23 hours. Getting to 90 days would need an average of about 1.39 mA. The fix is a different power path: either a different shield with a low quiescent current and no low-load shutoff, or a custom PCB with a low-power regulator wired straight to the battery. I chose to keep the current shield for now and finish the rest of the project first.
+
 ## Hardware and setup
 
 ### Setting the shared secret
