@@ -47,3 +47,126 @@ The backend inserts each event idempotently. If a retry hits the unique index, i
 ### Verified
 
 With the router off, 6 sensor wakes queued, and all 6 were delivered in order in one batch once it came back.
+
+## Security
+
+Every batch the node sends gets signed with HMAC-SHA256, which is similar to a fingerprint of that batch that can only be made if you know the "secret". It prevents any attackers on my network from forging events and tampering with the body of the events. If the signature is missing or wrong, the backend rejects the request with a 401 and stores nothing.
+
+- **Forging:** without the secret, an attacker can't make a request the backend will accept. A fake event is worse than a false alarm. If an attacker sends an event with the seq number my node is about to use, the backend would treat my real event as a duplicate and silently drop it.
+- **Tampering:** if someone catches a real batch and changes even one byte, like turning `door` into `motion`, the fingerprint no longer matches and the backend rejects it.
+
+The "secret" is the key to the HMAC, and it is never sent over the network to prevent an attacker from gaining access to it. It is held in two different locations: one is in the flash of the device and the other comes from the backend's OS environment. On the node it's stored in `sdkconfig`, which is gitignored and has never been committed. If the secret is left empty, the node refuses to send and the events stay queued until it's set. To set the secret, see [Hardware and setup](#hardware-and-setup).
+
+In the current version there are limitations to what the HMAC can protect. Two of the most notable: it is unable to protect an event from being blocked from reaching the backend, and the events are sent as plain text, so anyone on the network can read them and see when I'm home. I do plan on adding TLS (Transport Layer Security) on top of the HMAC to encrypt the events being sent to the backend. See [Limitations and future work](#limitations-and-future-work).
+
+## Power
+
+The battery life right now is about 1 day, not the months I was aiming for. The firmware isn't the problem. The battery shield is.
+
+### What I measured
+
+I put my multimeter in series with the battery and measured the node while it was asleep. The whole system was pulling about 129 mA, when a sleeping ESP32 should be using a few mA at most. To find where it was going, I took the system apart one piece at a time. The shield by itself, with nothing connected and in HOLD mode (which keeps the output on all the time), pulled about 124 mA. That means the ESP32 side was only using about 5-6 mA, so the ESP32 was sleeping like it should.
+
+Without HOLD, the shield draws about 10.5 mA, then shuts itself off after about 40 seconds. That means HOLD mode alone costs about 113 mA. The shield is built around an SW6008 power bank chip, which turns its output off when the load gets small. A sleeping ESP32 is a small load, so HOLD mode is the only way to keep this shield powering the node.
+
+### Why the static IP doesn't help battery life
+
+The static IP cut each wake from about 3.6 s to about 1.3 s. Assuming the radio draws about 200 mA while it's on (not measured, because WiFi peaks go past my meter's 250 mA fuse), that saves about 0.12 mAh per wake. One hour of sleep at 129 mA uses 129 mAh. The node would need about 1,000 wakes to save as much as it spends in one hour asleep. When the node sleeps almost all the time, the sleep current decides the battery life.
+
+### The fix
+
+A 3000 mAh 18650 at 129 mA lasts about 23 hours. Getting to 90 days would need an average of about 1.39 mA. The fix is a different power path: either a different shield with a low quiescent current and no low-load shutoff, or a custom PCB with a low-power regulator wired straight to the battery. I chose to keep the current shield for now and finish the rest of the project first.
+
+## Hardware and setup
+
+### Parts
+
+- ESP32-DevKitC 32E
+- HC-SR501 PIR motion sensor
+- Door reed switch with magnet
+- DS3231 real-time clock module with a CR2032 backup battery (keeps the time when the main battery is out)
+- 3000 mAh 18650 battery
+- 18650 battery shield ("5V 3A / 3V 1A output", SW6008 chip, with a HOLD button)
+- Breadboard and jumper wires
+
+### Wiring
+
+The shield's 5V output powers everything. The PIR needs 5V, and the ESP32's onboard regulator turns 5V into 3.3V for the other parts. The shield's 3V output is unused.
+
+| From | To |
+|---|---|
+| Shield 5V | 5V rail |
+| 5V rail | HC-SR501 VCC, DevKitC 5V pin |
+| DevKitC 3V3 pin | 3.3V rail |
+| 3.3V rail | DS3231 VCC, reed switch lead 1 |
+| Reed switch lead 2 | GPIO 26 |
+| HC-SR501 OUT | GPIO 27 |
+| DS3231 SDA | GPIO 21 |
+| DS3231 SCL | GPIO 22 |
+| All GND pins | GND rail |
+
+The HC-SR501 runs on 5V, but its OUT pin only goes up to 3.3V, so it's safe to wire straight to the ESP32. The reed switch doesn't need a resistor: the firmware turns on the ESP32's internal pull-down on GPIO 26, so the pin reads LOW until the switch closes and connects it to 3.3V.
+
+Put the shield in HOLD mode, or it will shut off when the ESP32 goes to sleep (see [Power](#power)).
+
+### Firmware
+
+The firmware is built with ESP-IDF 6.0.2.
+
+1. Run `idf.py menuconfig` and go to **Security Node WiFi Configuration**. Set:
+   - **WiFi SSID** and **WiFi Password**
+   - **Backend base URL**: the IP and port of the PC running the backend, e.g. `http://192.168.1.4:8000`
+   - **Shared HMAC secret**: any long random string. The backend needs the same value.
+   - **Use a static IP instead of DHCP** (optional): makes each wake much shorter. Reserve the address in your router first so nothing else gets it.
+2. Save and exit. The settings are written to `sdkconfig`, which is gitignored, so your WiFi password and secret stay out of git.
+3. Run `idf.py -p <PORT> build flash monitor`. If it can't connect, hold BOOT, tap EN, and keep holding BOOT until flashing starts.
+
+You don't need to set the clock. On first boot the node gets the time over the internet (SNTP) and writes it to the DS3231.
+
+### Backend
+
+The backend is a FastAPI server that stores events in SQLite and sends Telegram alerts. Use a different terminal from the one you build the firmware in, so the Python environment and ESP-IDF don't get mixed up.
+
+1. Make a Telegram bot: message **@BotFather** on Telegram, send `/newbot`, and copy the token it gives you.
+2. Get your chat ID: send your new bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser. The number in `"chat":{"id":...}` is your chat ID.
+3. From the repo root, create a virtual environment and install the dependencies (`fastapi`, `uvicorn`, `sqlmodel`, `httpx`):
+   ```powershell
+   python -m venv backend-env
+   .\backend-env\Scripts\Activate.ps1
+   pip install -r backend/requirements.txt
+   ```
+4. Set the environment variables in the same terminal you'll run the server from. `NODE_HMAC_SECRET` must match the **Shared HMAC secret** you set in menuconfig exactly, or every request from the node gets rejected with 401.
+   ```powershell
+   $env:NODE_HMAC_SECRET = "<same secret as menuconfig>"
+   $env:TELEGRAM_BOT_TOKEN = "<token from BotFather>"
+   $env:TELEGRAM_CHAT_ID = "<your chat ID>"
+   # optional, default 60
+   $env:NOTIFY_COOLDOWN_SECONDS = "60"
+   ```
+5. From the repo root, start the server:
+   ```powershell
+   uvicorn backend.api:app --host 0.0.0.0 --port 8000
+   ```
+
+The database file `security_node.db` is created in whatever folder you start the server from, so always start it from the repo root. If the node can't reach the backend, check that Windows Firewall isn't blocking port 8000.
+
+## Limitations and future work
+
+This is a working prototype, not a finished product. These are the gaps I know about and how I'd fix them.
+
+### Security
+
+- **No encryption.** Events are sent as plain text over HTTP, so anyone on the network can read them and see when I'm home. **Fix:** add TLS (HTTPS) on top of the HMAC. TLS proves the server is real and hides the data, but it doesn't prove who the node is, so the HMAC stays.
+- **The GET routes aren't signed.** `GET /events` returns the whole event history, and `GET /devices/{id}/last_seq` returns the last seq. Anyone on the network can call them at any time. That's easier than sniffing, because one request gives months of history. **Fix:** require a signature on the GET routes too.
+- **A stolen node leaks the secret.** The secret is compiled into the firmware, so anyone who dumps the flash can sign fake events. Every node uses the same secret, so one stolen node could fake events for all of them. **Fix:** a different secret for each device, so a stolen node can only fake its own events.
+- **Blocked events go unnoticed.** Signing can't stop someone from blocking the node's requests, and the backend has no way to know a wake happened. A blocked batch is still accepted if it's sent later. **Fix:** a heartbeat. The node checks in on a schedule, and the backend alerts when a check-in doesn't arrive.
+
+### Reliability
+
+- **Placeholder events can alert twice.** When the node can't resume its counter, it sends events with `seq_valid = false`. Those skip the dedup index, so a retry or a replay sends a second alert. **Fix:** dedup placeholders on device, sensor and timestamp, but only when the timestamp is valid. Without a valid timestamp, two different real events could look the same, and dropping a real event is worse than an extra alert.
+- **The queue holds 8 events.** If the WiFi is down long enough for more than 8 events to happen, the oldest ones are dropped. **Fix:** a bigger queue in flash.
+
+### Power and hardware
+
+- **The battery lasts about a day.** The shield draws about 124 mA in HOLD mode (see [Power](#power)). **Fix:** a different shield with a low quiescent current, or a custom PCB.
+- **It's on a breadboard.** Wires and parts are exposed, so it isn't ready to mount on a door. **Fix:** a custom PCB with a low-power regulator wired straight to the battery. That fixes the power problem too.
