@@ -20,8 +20,7 @@ static void update_crc(void) {
 }
 
 bool event_seq_is_trusted(void) {
-    return s_state_crc == rtc_guard_crc32(&s_state, sizeof(s_state)) &&
-           s_state.trusted == 1;
+    return s_state_crc == rtc_guard_crc32(&s_state, sizeof(s_state)) && s_state.trusted == 1;
 }
 
 uint32_t event_seq_next(void) {
