@@ -149,3 +149,24 @@ The backend is a FastAPI server that stores events in SQLite and sends Telegram 
    ```
 
 The database file `security_node.db` is created in whatever folder you start the server from, so always start it from the repo root. If the node can't reach the backend, check that Windows Firewall isn't blocking port 8000.
+
+## Limitations and future work
+
+This is a working prototype, not a finished product. These are the gaps I know about and how I'd fix them.
+
+### Security
+
+- **No encryption.** Events are sent as plain text over HTTP, so anyone on the network can read them and see when I'm home. **Fix:** add TLS (HTTPS) on top of the HMAC. TLS proves the server is real and hides the data, but it doesn't prove who the node is, so the HMAC stays.
+- **The GET routes aren't signed.** `GET /events` returns the whole event history, and `GET /devices/{id}/last_seq` returns the last seq. Anyone on the network can call them at any time. That's easier than sniffing, because one request gives months of history. **Fix:** require a signature on the GET routes too.
+- **A stolen node leaks the secret.** The secret is compiled into the firmware, so anyone who dumps the flash can sign fake events. Every node uses the same secret, so one stolen node could fake events for all of them. **Fix:** a different secret for each device, so a stolen node can only fake its own events.
+- **Blocked events go unnoticed.** Signing can't stop someone from blocking the node's requests, and the backend has no way to know a wake happened. A blocked batch is still accepted if it's sent later. **Fix:** a heartbeat. The node checks in on a schedule, and the backend alerts when a check-in doesn't arrive.
+
+### Reliability
+
+- **Placeholder events can alert twice.** When the node can't resume its counter, it sends events with `seq_valid = false`. Those skip the dedup index, so a retry or a replay sends a second alert. **Fix:** dedup placeholders on device, sensor and timestamp, but only when the timestamp is valid. Without a valid timestamp, two different real events could look the same, and dropping a real event is worse than an extra alert.
+- **The queue holds 8 events.** If the WiFi is down long enough for more than 8 events to happen, the oldest ones are dropped. **Fix:** a bigger queue in flash.
+
+### Power and hardware
+
+- **The battery lasts about a day.** The shield draws about 124 mA in HOLD mode (see [Power](#power)). **Fix:** a different shield with a low quiescent current, or a custom PCB.
+- **It's on a breadboard.** Wires and parts are exposed, so it isn't ready to mount on a door. **Fix:** a custom PCB with a low-power regulator wired straight to the battery. That fixes the power problem too.
