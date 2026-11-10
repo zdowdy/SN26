@@ -12,7 +12,7 @@
   "clangd.arguments": [
     "--background-index",
     "--query-driver=**",
-    "--compile-commands-dir=c:\\esp-projects\\Security Node\\build"
+    "--compile-commands-dir=c:\\esp-projects\\Security_Node\\build"
   ],
   "idf.flashType": "UART",
   "idf.port": "COM4"
