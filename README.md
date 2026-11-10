@@ -154,7 +154,8 @@ The database file `security_node.db` is created in whatever folder you start the
 
 A web page that shows what the node has been doing, so you don't have to read the database or wait for a Telegram message. It reads the backend's `GET /events` and shows three things:
 
-- **Event table.** One row per event, newest first: the sequence number, which sensor fired, whether the sequence number can be trusted, and the time. The time is the one from the node's clock. If the node's clock was wrong when it sent the event, the page uses the time the backend received it instead.
+- **Event table.** One row per event, newest first: the sequence number, which sensor fired, whether the sequence number can be trusted, and the time. The time is the one from the node's clock. If the node sent no time at all (its clock wasn't set), the page uses the time the backend received the event instead. A time that is there but wrong is shown as sent.
+
 - **Missing-event warning.** Sequence numbers count up by one, so a jump means events went missing, for example when the node's queue filled up during a long WiFi outage. The page says "up to N events may be missing" because it can't be sure. Events marked untrusted are left out of this check.
 - **Last heard.** "Last heard from the node 5 minutes ago", based on when the backend last received anything.
 
