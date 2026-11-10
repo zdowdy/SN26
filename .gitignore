@@ -83,3 +83,6 @@ Desktop.ini
 
 # Claude Code project instructions (local-only)
 CLAUDE.md
+
+# Claude Code local files
+.claude/
