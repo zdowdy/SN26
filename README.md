@@ -150,6 +150,35 @@ The backend is a FastAPI server that stores events in SQLite and sends Telegram 
 
 The database file `security_node.db` is created in whatever folder you start the server from, so always start it from the repo root. If the node can't reach the backend, check that Windows Firewall isn't blocking port 8000.
 
+### Dashboard
+
+A web page that shows what the node has been doing, so you don't have to read the database or wait for a Telegram message. It reads the backend's `GET /events` and shows three things:
+
+- **Event table.** One row per event, newest first: the sequence number, which sensor fired, whether the sequence number can be trusted, and the time. The time is the one from the node's clock. If the node's clock was wrong when it sent the event, the page uses the time the backend received it instead.
+- **Missing-event warning.** Sequence numbers count up by one, so a jump means events went missing, for example when the node's queue filled up during a long WiFi outage. The page says "up to N events may be missing" because it can't be sure. Events marked untrusted are left out of this check.
+- **Last heard.** "Last heard from the node 5 minutes ago", based on when the backend last received anything.
+
+To run it, with the backend already running:
+
+1. From the repo root, make a virtual environment and install the dashboard's packages (`streamlit` and `requests`):
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   pip install -r dashboard/requirements.txt
+   ```
+2. Tell the dashboard where the backend is. Use `127.0.0.1` if it's on the same computer, or that computer's address if it isn't. Don't put a `/` at the end:
+   ```powershell
+   $env:SECURITY_NODE_URL = "http://127.0.0.1:8000"
+   ```
+3. Start the dashboard and open the address it prints (usually `http://localhost:8501`):
+   ```powershell
+   streamlit run dashboard/app.py
+   ```
+
+If the backend is off, too slow, or the address is wrong, the page shows an error message instead of the table.
+
+It only knows what the backend has received. If the node goes quiet, the page can't tell you whether it's broken or whether nothing happened, because the node doesn't check in on a schedule (see [Limitations](#limitations-and-future-work)). It also doesn't refresh itself, so reload the page to see new events. And like the other GET routes, anyone on the network who can reach the page can read your event history.
+
 ## Limitations and future work
 
 This is a working prototype, not a finished product. These are the gaps I know about and how I'd fix them.
