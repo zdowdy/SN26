@@ -179,6 +179,8 @@ If the backend is off, too slow, or the address is wrong, the page shows an erro
 
 It only knows what the backend has received. If the node goes quiet, the page can't tell you whether it's broken or whether nothing happened, because the node doesn't check in on a schedule (see [Limitations](#limitations-and-future-work)). It also doesn't refresh itself, so reload the page to see new events. And like the other GET routes, anyone on the network who can reach the page can read your event history.
 
+The dashboard has tests for the missing-event check, the time handling, the status line and each error message. They don't need the backend or a browser. From the repo root, with the dashboard's packages installed, run `python -m unittest discover -s tests`.
+
 ## Limitations and future work
 
 This is a working prototype, not a finished product. These are the gaps I know about and how I'd fix them.
